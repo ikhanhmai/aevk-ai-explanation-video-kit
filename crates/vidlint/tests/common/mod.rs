@@ -54,11 +54,46 @@ fn check_tools() -> Result<(), String> {
     Ok(())
 }
 
+/// Prints `note: ` and the text, for a test that passes without having done
+/// all of its work.
+///
+/// The line is written straight to standard error so that it shows even
+/// though the test passes: what a test prints with `eprintln!` is shown only
+/// when the test fails.
+pub fn note(text: &str) {
+    let line = format!("note: {text}\n");
+    let _ = std::io::stderr().lock().write_all(line.as_bytes());
+}
+
+/// Writes an executable shell script and returns its path once it can be
+/// started.
+///
+/// The script must answer `-version` and exit: it is run that way here, to
+/// wait until it is ready.
+#[cfg(unix)]
+pub fn script(dir: &Path, file: &str, text: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join(file);
+    std::fs::write(&path, text).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // A script that was written a moment ago can be refused as "busy" while
+    // another thread of the test binary is starting a process. Wait until
+    // it runs.
+    for _ in 0..500 {
+        match Command::new(&path)
+            .arg("-version")
+            .stdin(Stdio::null())
+            .output()
+        {
+            Ok(_) => return path,
+            Err(_) => std::thread::sleep(std::time::Duration::from_millis(10)),
+        }
+    }
+    panic!("{} cannot be started", path.display());
+}
+
 /// Returns `true` when the tools the clip tests need are present. Otherwise
 /// prints a note that the named test was skipped and returns `false`.
-///
-/// The note is written straight to standard error so that it shows even
-/// though the test passes.
 pub fn tools_or_skip(test: &str) -> bool {
     static CHECK: OnceLock<Result<(), String>> = OnceLock::new();
     match CHECK.get_or_init(check_tools) {
@@ -70,8 +105,7 @@ pub fn tools_or_skip(test: &str) -> bool {
                 !required,
                 "{test} needs ffmpeg and VIDLINT_REQUIRE_FFMPEG=1 is set: {why}"
             );
-            let line = format!("note: skipped {test}: {why}\n");
-            let _ = std::io::stderr().lock().write_all(line.as_bytes());
+            note(&format!("skipped {test}: {why}"));
             false
         }
     }

@@ -405,6 +405,12 @@ fn json_to_text(key: &str, value: &serde_json::Value) -> Result<String, String> 
     }
 }
 
+/// The text without a byte order mark at its start. Some editors write
+/// one; it is not part of the profile.
+fn without_byte_order_mark(text: &str) -> &str {
+    text.strip_prefix('\u{feff}').unwrap_or(text)
+}
+
 impl Profile {
     /// Vertical 1080x1920 video for short-form platforms.
     pub fn shorts() -> Self {
@@ -469,6 +475,13 @@ impl Profile {
 
     /// Resolves a profile argument: a built-in name, or the path of a
     /// `.toml` or `.json` profile file.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Usage`] when `spec` is neither a built-in name nor a file
+    /// name that ends in `.toml` or `.json`. [`Error::Profile`] when the
+    /// file cannot be read or is not a valid profile, with every problem
+    /// found.
     pub fn load(spec: &str) -> Result<Self, Error> {
         if let Some(profile) = Self::builtin(spec) {
             return Ok(profile);
@@ -482,10 +495,10 @@ impl Profile {
             Some("toml") => false,
             Some("json") => true,
             _ => {
-                return Err(Error::Profile(vec![format!(
+                return Err(Error::Usage(format!(
                     "`{spec}` is not a built-in profile ({}) and not a .toml or .json file",
                     BUILTIN_PROFILES.join(", ")
-                )]))
+                )))
             }
         };
         let text = std::fs::read_to_string(path)
@@ -517,7 +530,9 @@ impl Profile {
 
     /// Reads a profile from TOML text. Keys that are absent keep the value
     /// of the base profile, which is `shorts` unless the text sets `base`.
+    /// A byte order mark at the start of the text is ignored.
     pub fn from_toml_str(text: &str) -> Result<Self, Error> {
+        let text = without_byte_order_mark(text);
         let value: serde_json::Value = toml::from_str(text).map_err(|e| {
             let line = e
                 .span()
@@ -532,7 +547,9 @@ impl Profile {
     }
 
     /// Reads a profile from JSON text, with the same keys as the TOML form.
+    /// A byte order mark at the start of the text is ignored.
     pub fn from_json_str(text: &str) -> Result<Self, Error> {
+        let text = without_byte_order_mark(text);
         let value: serde_json::Value = serde_json::from_str(text)
             .map_err(|e| Error::Profile(vec![format!("JSON syntax: {e}")]))?;
         Self::from_value(&value)
@@ -620,7 +637,13 @@ impl Profile {
     }
 
     /// Applies `key=value` overrides in order and reports every invalid one
-    /// together.
+    /// together. The valid ones are applied all the same.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Profile`] with one problem for each override that is not
+    /// `key=value`, names an unknown key or holds a value the key does not
+    /// take.
     pub fn apply_overrides<S: AsRef<str>>(&mut self, overrides: &[S]) -> Result<(), Error> {
         let mut problems = Vec::new();
         for entry in overrides {
@@ -1035,5 +1058,40 @@ mod tests {
             assert_eq!(err.exit_code(), 2, "{spec}");
         }
         assert_eq!(Profile::load("wide").unwrap(), Profile::wide());
+    }
+
+    #[test]
+    fn a_wrong_name_is_a_usage_error_and_a_bad_file_an_input_error() {
+        // Not a name and not a profile file name: the argument is wrong.
+        for spec in ["tall", "profile.yaml", ""] {
+            let err = Profile::load(spec).unwrap_err();
+            assert!(matches!(err, Error::Usage(_)), "{spec}: {err:?}");
+            assert_eq!(err.kind(), "usage");
+            assert!(err.to_string().contains("is not a built-in profile"));
+        }
+        // A profile file that cannot be read: the file is wrong.
+        for spec in ["no/such/file.toml", "no/such/file.JSON"] {
+            let err = Profile::load(spec).unwrap_err();
+            assert!(matches!(err, Error::Profile(_)), "{spec}: {err:?}");
+            assert_eq!(err.kind(), "input");
+            assert!(err.to_string().contains("cannot read profile file"));
+        }
+    }
+
+    #[test]
+    fn a_byte_order_mark_at_the_start_is_ignored() {
+        let toml = Profile::from_toml_str("\u{feff}width = 720\nname = \"marked\"\n").unwrap();
+        assert_eq!((toml.width, toml.name.as_str()), (720, "marked"));
+        let json = Profile::from_json_str("\u{feff}{\"width\": 720}").unwrap();
+        assert_eq!(json.width, 720);
+        assert_eq!(json, Profile::from_json_str("{\"width\": 720}").unwrap());
+        // Only at the very start: elsewhere it is a character like any other.
+        assert!(Profile::from_json_str("{\u{feff}\"width\": 720}").is_err());
+        // The line number of a syntax error does not move.
+        let syntax = Profile::from_toml_str("\u{feff}height = 4\nwidth = = 3").unwrap_err();
+        assert!(
+            syntax.to_string().contains("TOML syntax, line 2"),
+            "{syntax}"
+        );
     }
 }

@@ -308,6 +308,64 @@ fn results_are_the_same_on_every_run() {
     assert_eq!(codes(&first), ["VL0105", "VL0301"]);
 }
 
+/// Every number in a JSON value, with the path to it.
+fn numbers(value: &serde_json::Value, path: &str, out: &mut Vec<(String, f64)>) {
+    match value {
+        serde_json::Value::Number(n) => out.push((path.to_string(), n.as_f64().unwrap())),
+        serde_json::Value::Array(items) => {
+            for (i, item) in items.iter().enumerate() {
+                numbers(item, &format!("{path}/{i}"), out);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            for (key, item) in map {
+                numbers(item, &format!("{path}/{key}"), out);
+            }
+        }
+        _ => {}
+    }
+}
+
+#[test]
+fn no_number_in_a_report_has_more_than_six_decimals() {
+    if !tools_or_skip("no_number_in_a_report_has_more_than_six_decimals") {
+        return;
+    }
+    // A clip whose faults start and end between frames and whose levels are
+    // not round: a black stretch from a third of a second on, a quiet tone,
+    // 29.97 frames a second, audio a little longer than the picture.
+    let mut recipe = Recipe::brief();
+    recipe.video = format!(
+        "testsrc2=s={SMALL_W}x{SMALL_H}:r=30000/1001:d=2.9,\
+         drawbox=x=0:y=0:w=iw:h=ih:color=black:t=fill:enable='between(t,1/3,1.7)'"
+    );
+    recipe.audio = Some(tone(0.0123, 3.21));
+    recipe.mux_options = Vec::new();
+    let clip = recipe.build("six-decimals");
+    let report = lint(clip.path(), &small_shorts(), &Options::default()).unwrap();
+    assert!(
+        report
+            .findings
+            .iter()
+            .filter(|f| f.start_s.is_some())
+            .count()
+            >= 2,
+        "findings with a place in time: {:#?}",
+        report.findings
+    );
+    let document: serde_json::Value = serde_json::from_str(&report.to_json()).unwrap();
+    let mut found = Vec::new();
+    numbers(&document, "", &mut found);
+    assert!(found.len() > 60, "the report has numbers to look at");
+    for (path, number) in found {
+        let rounded = (number * 1.0e6).round() / 1.0e6;
+        assert!(
+            number == rounded,
+            "{path} is {number}, which has more than six decimals"
+        );
+    }
+}
+
 #[test]
 fn a_damaged_file_gives_the_same_report_on_every_run() {
     if !tools_or_skip("a_damaged_file_gives_the_same_report_on_every_run") {

@@ -1,5 +1,7 @@
 # vidlint
 
+Part of the [AI Explanation Video Kit](https://github.com/ikhanhmai/aevk-ai-explanation-video-kit).
+
 Lint for rendered video files. It answers one question about a finished file:
 would a stranger find anything mechanically wrong with it? Black or frozen
 picture, a still stretch, audio that is too loud, too quiet, clipped, silent or
@@ -47,8 +49,10 @@ ffmpeg -f lavfi -i "testsrc2=s=1080x1920:r=30:d=6,drawbox=w=iw:h=ih:color=black:
        -c:v libx264 -pix_fmt yuv420p -c:a aac faulty.mp4
 ```
 
-The outputs below are from that file, made with ffmpeg 6.1.1. Another encoder
-version gives another file size and may change last digits.
+The outputs below are from that file, made with ffmpeg 6.1.1 on a machine
+with four processor cores. Another ffmpeg version, or another number of cores
+(the H.264 encoder splits its work across them), gives another file size and
+may change last digits.
 
 ### `vidlint check <FILE>`
 
@@ -93,8 +97,12 @@ Options:
 | `--no-audio` | Allow a file with no audio stream |
 | `--mask-band <TOP:BOTTOM>` | Ignore the rows between these fractions of the frame height in the picture checks, for example `0.64:0.76` for a band of burned-in captions |
 | `--ffmpeg <PATH>`, `--ffprobe <PATH>` | The tools to run |
-| `--timeout <SECONDS>` | Limit for each single ffmpeg or ffprobe run; default 600 |
+| `--timeout <SECONDS>` | Limit for each single ffmpeg or ffprobe run, a whole number of seconds from 1 to 86400; default 600 |
 | `--json` | Print the report as JSON |
+
+An option that takes a value may be given only once, except `--set`: a
+second `--timeout`, for example, is a usage error and not a silent
+replacement of the first.
 
 Times are seconds from the first video frame (picture findings) or the first
 audio sample (sound findings). A file whose name starts with `-` goes after
@@ -102,9 +110,10 @@ audio sample (sound findings). A file whose name starts with `-` goes after
 `vidlint check -- facts`.
 
 With `--json` the same run prints one JSON object with the keys `tool`,
-`version`, `file`, `profile` (name, origin, overrides and every threshold),
-`facts`, `findings`, `suppressed`, `summary` and `exit_code`, in that order.
-This is the second finding of the run above, as printed:
+`version`, `command`, `file`, `profile` (name, origin, overrides and every
+threshold), `facts`, `findings`, `suppressed`, `summary`, `ok` and
+`exit_code`, in that order. This is the second finding of the run above, as
+printed:
 
 ```text
 $ vidlint check faulty.mp4 --json
@@ -127,6 +136,7 @@ $ vidlint check faulty.mp4 --json
     "errors": 3,
     "warnings": 0
   },
+  "ok": false,
   "exit_code": 1
 }
 ```
@@ -200,17 +210,92 @@ width = 1920
 height = 1080
 ```
 
+### `--help` and `--version`
+
+`vidlint --help` (or `-h`) prints the usage text with every command and
+option, and `vidlint --version` (or `-V`) prints the version. Each does
+nothing else and exits with code 0, wherever the option stands on the line
+before a `--`, and whatever else the line holds. `vidlint help` prints the
+same text as `--help`. All three print plain text, also when `--json` is on
+the line.
+
+```text
+$ vidlint --version
+vidlint 0.0.1
+```
+
+## JSON output
+
+With `--json`, each of the commands `check`, `facts`, `explain` and `profile`
+prints one JSON object on standard output, on success and on failure. Each
+object starts with `tool` (always `"vidlint"`), `version` and `command`, and
+ends with `ok` and `exit_code`. `command` is the command that ran (`"check"`
+also when the word was left out), or `null` when none was recognised. `ok` is
+true exactly when the exit code is 0. Between them:
+
+| Command | Keys |
+|---|---|
+| `check` | `file`, `profile`, `facts`, `findings`, `suppressed`, `summary` |
+| `facts` | `file`, `facts` |
+| `explain` | `rules`: the rules asked for, or all of them, each with `code`, `name`, `default_severity`, `summary`, `measures`, `keys` and `fix` |
+| `profile` | `profile`: its name, origin, overrides and every threshold |
+
+A check that ran and found errors is not a failure of the command: `ok` is
+false, `exit_code` is 1, and the findings are there. When a command could not
+do its work (exit code 2 or 3), the object has `error` in place of those
+keys, and the message is printed on standard error as well:
+
+```text
+$ vidlint check missing.mp4 --json
+vidlint: cannot read missing.mp4: no such file
+{
+  "tool": "vidlint",
+  "version": "0.0.1",
+  "command": "check",
+  "error": {
+    "kind": "input",
+    "message": "cannot read missing.mp4: no such file"
+  },
+  "ok": false,
+  "exit_code": 2
+}
+$ echo $?
+2
+```
+
+| Kind | Exit code | Meaning |
+|---|---|---|
+| `usage` | 2 | Bad or missing arguments. |
+| `input` | 2 | The file to check, or a profile file, cannot be read or is not what the command takes. |
+| `output` | 2 | The result cannot be written. |
+| `environment` | 2 | A tool is missing, does not answer as ffmpeg or ffprobe does, printed something that cannot be understood, or ran past the time limit. |
+| `internal` | 3 | A fault in vidlint itself. |
+
+After a usage error, and only then, the last line on standard error points to
+the help, for example `Try 'vidlint check --help'.`
+
+In the text reports and in messages, a control character, a line break or an
+invisible character inside a file name or any other value is written as
+`\u{...}` with its code, for example `\u{000a}` for a line break, so that no
+value can start a line of its own. The JSON documents carry the values as
+they are, except `error.message`, which is the text of the message.
+
 ## Exit codes
 
 | Code | Meaning |
 |---|---|
 | 0 | The check ran and found nothing at error level |
 | 1 | The check ran and found at least one error |
-| 2 | Usage or environment problem: bad flag, missing file, ffmpeg absent, invalid profile, time limit passed |
+| 2 | Usage or environment problem: bad flag, missing file, ffmpeg absent, invalid profile, time limit passed, output that cannot be written |
 | 3 | Internal error |
 
 A file that exists but is empty, cut off or not a video is a finding (exit 1),
 not an environment problem. Warnings do not change the exit code.
+
+When standard output cannot be written, for example to a full disk, the exit
+code is 2. A reader that closes the pipe early, as in
+`vidlint check clip.mp4 | head -3`, is not an error: the exit code is still
+the result of the check.
 
 ## Checks
 
@@ -354,7 +439,8 @@ vidlint check clip.mp4 --profile talk.toml
 
 Every report states the profile, where it came from and the overrides that
 were applied. Unknown keys and values out of range are all reported
-together, with exit code 2; so is a file that does not parse.
+together, with exit code 2; so is a file that does not parse. A byte order
+mark at the start of a profile file is ignored.
 
 ### Where the defaults come from
 
@@ -467,11 +553,21 @@ fn main() -> Result<(), Error> {
 ```
 
 `lint` returns a `Report` whenever the check could run and an `Error` when it
-could not (`Error::exit_code()` gives 2 or 3). `facts` and `probe` return the
-measurements alone. The modules `vidlint::picture` and `vidlint::sound` hold
-the analysers; they take plain grey frames and float samples and need no
-ffmpeg, so they can be used on frames and samples that never went through a
-file.
+could not (`Error::exit_code()` gives 2 or 3, and `Error::kind()` the kind of
+the table under "JSON output"). `facts` and `probe` return the measurements
+alone. The modules `vidlint::picture` and `vidlint::sound` hold the
+analysers; they take plain grey frames and float samples and need no ffmpeg,
+so they can be used on frames and samples that never went through a file.
+
+The module `vidlint::tools` finds and runs the two programs the way `lint`
+does, for a command built on this library: `locate` finds one of them (an
+explicit path, else the environment variables you name, in order, else
+`PATH`), `version` asks a program which version it is, and `run` runs a
+program to its end under a time limit.
+
+The command is behind the feature `cli`, which is on by default and brings
+the argument parser. A crate that uses only the library can depend on it with
+`default-features = false`.
 
 ## How it runs ffmpeg
 
@@ -495,11 +591,17 @@ file.
   when vidlint stops early because of an error. The limit includes the wait
   for the tool's output to close, so a wrapper script that leaves a process
   behind cannot hold vidlint open.
+- On Windows, when `ffmpeg` is a launcher shim, as some package managers put
+  on `PATH`, stopping it at the time limit stops only the launcher: the
+  ffmpeg it started can run on. This has not been tried on a Windows
+  machine.
 - `--ffmpeg` and `--ffprobe` take a path. A name without a directory part
   is looked up on `PATH` first and then in the working directory.
 - Before the first use, each tool is asked for its version. A program that
   does not answer the way ffmpeg does is reported as a missing tool, not as
-  a fault in your file.
+  a fault in your file. So is a file that cannot be started at all. An
+  ffprobe that answers and then prints something other than its JSON is an
+  environment problem as well (exit code 2), not an internal error.
 - The picture and the sound are decoded at the same time by two ffmpeg
   processes. Decoded data is analysed as it arrives and not kept.
 - A stream that decodes with errors is decoded a second time with one
@@ -532,6 +634,13 @@ end), and checks that each is reported under the right code and no other.
 Without ffmpeg those tests print a note and are skipped; with
 `VIDLINT_REQUIRE_FFMPEG=1` in the environment they fail instead, which is
 what a CI job wants.
+
+The examples of this README are run by the suite as well and compared with
+what is printed here. Those that need no ffmpeg are compared on every
+machine. Those made from `faulty.mp4` are compared when the installed ffmpeg
+is 6.1: to the letter when it builds a file of the size shown above, and
+with the numbers left out when it builds another. With any other ffmpeg
+version they are not compared, and the test prints a note.
 
 ## Licence
 

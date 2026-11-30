@@ -25,11 +25,27 @@
 //! The analysis modules [`picture`] and [`sound`] work on plain sample
 //! arrays and need no ffmpeg, so they can be used on frames and samples
 //! that never went through a file.
+//!
+//! [`tools`] is what vidlint itself uses to find `ffmpeg` and `ffprobe`, to
+//! ask them for their version and to run them under a time limit. It is
+//! public so that a command built on this library finds and runs the same
+//! programs in the same way.
+//!
+//! When a check cannot run, the [`Error`] says why. [`Error::kind`] sorts
+//! the reasons into the five kinds the command's JSON documents use, and
+//! [`Error::exit_code`] gives the exit code that goes with each.
+//!
+//! # Features
+//!
+//! `cli`, on by default, builds the `vidlint` command and brings its
+//! argument parser. The library does not use it: a crate that only calls
+//! the library can depend on it with `default-features = false`.
 
 #![warn(missing_docs)]
 
 mod check;
 mod error;
+mod escape;
 mod facts;
 pub mod mp4;
 pub mod picture;
@@ -39,7 +55,7 @@ mod rational;
 mod report;
 pub mod rules;
 pub mod sound;
-mod tools;
+pub mod tools;
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -98,8 +114,11 @@ impl Default for Options {
 ///
 /// Returns a [`Report`] whenever the check could run, including for a file
 /// that is empty, cut off or not a video: those are findings. Returns an
-/// [`Error`] when the check could not run: the path does not exist, a tool
-/// is missing, or a tool ran past the time limit.
+/// [`Error`] when the check could not run: the path does not exist
+/// ([`Error::Input`]), a tool is missing or is not the program it is taken
+/// for ([`Error::ToolMissing`]), a tool ran past the time limit
+/// ([`Error::Timeout`]), or `ffprobe` printed something that is not its
+/// output ([`Error::ToolOutput`]).
 pub fn lint(path: impl AsRef<Path>, profile: &Profile, options: &Options) -> Result<Report, Error> {
     let path = path.as_ref();
     let (facts, decoded) = measure(path, profile, options, true)?;
@@ -479,7 +498,7 @@ fn measure(
     }
     let mut file =
         std::fs::File::open(path).map_err(|e| input_error(path, format!("cannot open: {e}")))?;
-    let tools = tools::locate(options.ffmpeg.as_deref(), options.ffprobe.as_deref())?;
+    let tools = tools::locate_both(options.ffmpeg.as_deref(), options.ffprobe.as_deref())?;
     tools::verify(&tools, options.timeout)?;
 
     let mut facts = Facts {
@@ -499,20 +518,24 @@ fn measure(
     }
 
     let url = tools::file_url(path);
-    let (finished, output) =
-        tools::run_capture(&tools.ffprobe, &probe_args(&url), options.timeout)?;
-    let parsed = if finished.status.success() {
-        probe::parse(&String::from_utf8_lossy(&output)).map_err(|reason| {
-            Error::Internal(format!(
-                "{} did not print what ffprobe prints: {reason}",
-                tools.ffprobe.display()
-            ))
+    let probed = tools::run(&tools.ffprobe, &probe_args(&url), options.timeout)?;
+    let parsed = if probed.status.success() {
+        // A program that exits with success and prints something else is
+        // not a working ffprobe: nothing can be said about the file.
+        probe::parse(&String::from_utf8_lossy(&probed.stdout)).map_err(|reason| {
+            Error::ToolOutput {
+                tool: "ffprobe".to_string(),
+                detail: format!(
+                    "{} did not print what ffprobe prints: {reason}",
+                    tools.ffprobe.display()
+                ),
+            }
         })?
     } else {
         None
     };
     let Some(found) = parsed else {
-        let reason = tools::clean_lines(&finished.stderr, &url)
+        let reason = tools::clean_lines(&probed.stderr, &url)
             .pop()
             .unwrap_or_else(|| "ffprobe found no streams".to_string());
         facts.unreadable = Some(reason);

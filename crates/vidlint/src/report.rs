@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use serde::Serialize;
 
+use crate::escape::on_one_line;
 use crate::facts::Facts;
 use crate::profile::Profile;
 use crate::rules::Severity;
@@ -64,12 +65,17 @@ pub struct Summary {
 }
 
 /// The result of checking one file against one profile.
+///
+/// Serialised, it is the document `vidlint check --json` prints, with the
+/// keys in the order of the fields.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Report {
     /// Always `vidlint`.
     pub tool: &'static str,
     /// Version of vidlint that wrote the report.
     pub version: &'static str,
+    /// Always `check`: the command that prints this document.
+    pub command: &'static str,
     /// The input path as given.
     pub file: String,
     /// The profile that was applied, with its overrides and every threshold.
@@ -83,6 +89,9 @@ pub struct Report {
     pub suppressed: BTreeMap<String, usize>,
     /// Counts by severity, including suppressed findings.
     pub summary: Summary,
+    /// Whether the file passed: no finding at error level, so `exit_code`
+    /// is 0. The same as [`Report::is_clean`].
+    pub ok: bool,
     /// The exit code the command line uses for this report: 1 when there is
     /// at least one error, otherwise 0.
     pub exit_code: i32,
@@ -131,11 +140,13 @@ impl Report {
         Self {
             tool: "vidlint",
             version: env!("CARGO_PKG_VERSION"),
+            command: "check",
             file,
             profile,
             facts,
             findings: kept,
             suppressed,
+            ok: summary.errors == 0,
             exit_code: i32::from(summary.errors > 0),
             summary,
         }
@@ -146,23 +157,30 @@ impl Report {
         self.summary.errors == 0
     }
 
-    /// The report as pretty-printed JSON, ending in a newline.
+    /// The report as pretty-printed JSON, ending in a newline: one object
+    /// with the keys `tool`, `version`, `command`, `file`, `profile`,
+    /// `facts`, `findings`, `suppressed`, `summary`, `ok` and `exit_code`,
+    /// in that order.
     pub fn to_json(&self) -> String {
         to_json(self)
     }
 
     /// The report as text for people: facts, a table of findings, and one
     /// fix line per rule that fired.
+    ///
+    /// A control character, a line break or an invisible character in the
+    /// file name, in the profile's name or in any other value is written as
+    /// `\u{...}`, so that no value can start a line of its own.
     pub fn to_text(&self) -> String {
-        let mut out = format!("vidlint {}: {}\n", self.version, self.file);
+        let mut out = format!("vidlint {}: {}\n", self.version, on_one_line(&self.file));
         out.push_str(&format!(
             "profile: {} ({}), overrides: {}\n\n",
-            self.profile.name,
-            self.profile.origin,
+            on_one_line(&self.profile.name),
+            on_one_line(&self.profile.origin),
             if self.profile.overrides.is_empty() {
                 "none".to_string()
             } else {
-                self.profile.overrides.join(" ")
+                on_one_line(&self.profile.overrides.join(" "))
             }
         ));
         out.push_str("Facts\n");
@@ -189,9 +207,9 @@ impl Report {
                     f.code.to_string(),
                     f.severity.to_string(),
                     time,
-                    with_unit(&f.measured),
-                    with_unit(&f.threshold),
-                    f.message.clone(),
+                    on_one_line(&with_unit(&f.measured)),
+                    on_one_line(&with_unit(&f.threshold)),
+                    on_one_line(&f.message),
                 ]);
             }
             out.push_str(&table(&rows));
@@ -273,7 +291,9 @@ fn seconds(value: Option<f64>) -> String {
     }
 }
 
-/// The facts as indented text lines, one topic per line.
+/// The facts as indented text lines, one topic per line. As in
+/// [`Report::to_text`], a character that could break a line is written as
+/// `\u{...}`.
 pub fn facts_text(facts: &Facts) -> String {
     let mut lines: Vec<(&str, String)> = Vec::new();
     lines.push(("file", format!("{} bytes", facts.size_bytes)));
@@ -414,7 +434,7 @@ pub fn facts_text(facts: &Facts) -> String {
         .unwrap_or(0);
     lines
         .iter()
-        .map(|(label, text)| format!("  {label:<width$}  {text}\n"))
+        .map(|(label, text)| format!("  {label:<width$}  {}\n", on_one_line(text)))
         .collect()
 }
 
@@ -556,16 +576,106 @@ mod tests {
         assert_eq!(value["findings"][0]["severity"], "error");
         assert_eq!(value["findings"][0]["measured"], 1.5);
         assert_eq!(value["summary"]["errors"], 1);
+        assert_eq!(value["command"], "check");
+        assert_eq!(value["ok"], false);
         assert_eq!(value["exit_code"], 1);
-        let positions: Vec<usize> = ["\"tool\"", "\"facts\"", "\"findings\"", "\"exit_code\""]
-            .iter()
-            .map(|key| json.find(key).unwrap())
-            .collect();
-        assert!(
-            positions.windows(2).all(|w| w[0] < w[1]),
-            "facts come before findings"
-        );
+        assert_eq!(top_level_keys(&json), DOCUMENTED_KEYS);
         assert!(json.ends_with("}\n"));
+    }
+
+    const DOCUMENTED_KEYS: [&str; 11] = [
+        "tool",
+        "version",
+        "command",
+        "file",
+        "profile",
+        "facts",
+        "findings",
+        "suppressed",
+        "summary",
+        "ok",
+        "exit_code",
+    ];
+
+    /// The keys of the outermost object of a pretty-printed document, in
+    /// the order they are printed.
+    fn top_level_keys(json: &str) -> Vec<&str> {
+        json.lines()
+            .filter_map(|line| line.strip_prefix("  \""))
+            .filter_map(|rest| rest.split_once("\":").map(|(key, _)| key))
+            .collect()
+    }
+
+    #[test]
+    fn a_clean_report_is_ok_with_exit_code_0() {
+        let clean = report(vec![finding("VL0416", Severity::Warning, None)]);
+        assert!(clean.ok && clean.is_clean());
+        assert_eq!((clean.command, clean.exit_code), ("check", 0));
+        let value: serde_json::Value = serde_json::from_str(&clean.to_json()).unwrap();
+        assert_eq!(value["command"], "check");
+        assert_eq!(value["ok"], true);
+        assert_eq!(value["exit_code"], 0);
+        assert_eq!(top_level_keys(&clean.to_json()), DOCUMENTED_KEYS);
+        let failed = report(vec![finding("VL0301", Severity::Error, None)]);
+        assert!(!failed.ok && !failed.is_clean());
+    }
+
+    #[test]
+    fn values_cannot_start_a_line_of_their_own_in_the_text_report() {
+        let mut odd = finding("VL0201", Severity::Error, None);
+        odd.measured = Some(Value::Text("he\nvc".into()));
+        odd.threshold = Some(Value::Text("h264\u{1b}[2J".into()));
+        odd.unit = None;
+        odd.message = "codec he\nvc\u{202e} is not allowed".into();
+        let mut profile = Profile::shorts();
+        profile.name = "my\nprofile".into();
+        profile.origin = "file a\rb.toml, base shorts".into();
+        profile.overrides = vec!["video_codecs=h264\u{7}".into()];
+        let r = Report::new(
+            "clip\nResult: 0 errors, 0 warnings\n.mp4".into(),
+            profile,
+            empty_facts(),
+            vec![odd],
+        );
+        let text = r.to_text();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(
+            lines[0],
+            concat!(
+                "vidlint ",
+                env!("CARGO_PKG_VERSION"),
+                ": clip\\u{000a}Result: 0 errors, 0 warnings\\u{000a}.mp4"
+            )
+        );
+        assert_eq!(
+            lines[1],
+            "profile: my\\u{000a}profile (file a\\u{000d}b.toml, base shorts), overrides: video_codecs=h264\\u{0007}"
+        );
+        assert!(
+            text.contains(
+                "  VL0201  error  -     he\\u{000a}vc  h264\\u{001b}[2J  codec he\\u{000a}vc\\u{202e} is not allowed\n"
+            ),
+            "{text}"
+        );
+        // The only result line is the real one, at the end.
+        assert_eq!(lines.iter().filter(|l| l.starts_with("Result:")).count(), 1);
+        assert!(text.ends_with("\nResult: 1 error, 0 warnings\n"));
+        assert!(!text.chars().any(|c| c.is_control() && c != '\n'));
+        // The JSON form keeps the values as they are.
+        let value: serde_json::Value = serde_json::from_str(&r.to_json()).unwrap();
+        assert_eq!(value["file"], "clip\nResult: 0 errors, 0 warnings\n.mp4");
+        assert_eq!(value["profile"]["name"], "my\nprofile");
+        assert_eq!(value["findings"][0]["measured"], "he\nvc");
+    }
+
+    #[test]
+    fn facts_text_writes_out_what_could_break_a_line() {
+        let mut facts = empty_facts();
+        facts.unreadable = Some("not media\nsecond line\u{200b}".into());
+        assert_eq!(
+            facts_text(&facts),
+            "  file        10 bytes\n  unreadable  not media\\u{000a}second line\\u{200b}\n"
+        );
     }
 
     #[test]
