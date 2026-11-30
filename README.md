@@ -1,5 +1,7 @@
 # AEVK: AI Explanation Video Kit
 
+[![CI](https://github.com/ikhanhmai/aevk-ai-explanation-video-kit/actions/workflows/ci.yml/badge.svg)](https://github.com/ikhanhmai/aevk-ai-explanation-video-kit/actions/workflows/ci.yml)
+
 Tools for making narrated "how it works" explainer videos that are rendered by code.
 
 **Status: pre-release (0.0.1). Formats and flags will change.** What is here today is the
@@ -83,7 +85,8 @@ version the workspace is compiled with.
 
 [CI](https://github.com/ikhanhmai/aevk-ai-explanation-video-kit/actions/workflows/ci.yml) runs
 the tests on Linux (x86-64 and ARM), macOS and Windows, with the ffmpeg each of those systems
-installs, and compares the frame hashes of the example scene across them. Nobody has used the
+installs, and compares the frame hashes of the example scene across them; so far they have been
+identical on all four. Nobody has used the
 tools on those systems by hand yet, so treat everything outside Linux x86-64 with ffmpeg 6.1 as
 lightly tested at best, and look at the CI results before relying on it.
 
