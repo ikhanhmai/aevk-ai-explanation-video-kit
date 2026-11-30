@@ -150,6 +150,20 @@ impl Frames {
     }
 }
 
+/// Whether the installed ffmpeg lists a filter called `ass`.
+fn has_ass_filter() -> bool {
+    let Some(mut command) = ffmpeg() else {
+        return false;
+    };
+    let Ok(output) = command.arg("-filters").output() else {
+        return false;
+    };
+    // Each filter is a line of the form ` T.. name  in->out  description`.
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .any(|line| line.split_whitespace().nth(1) == Some("ass"))
+}
+
 /// Draws the ASS export of a timeline with ffmpeg. `None`, with a note, when that cannot be done
 /// on this machine.
 fn draw(test: &str, timeline: &Timeline, options: &ChunkOptions, seconds: u32) -> Option<Frames> {
@@ -157,6 +171,13 @@ fn draw(test: &str, timeline: &Timeline, options: &ChunkOptions, seconds: u32) -
         skip(test, "ffmpeg is not installed");
         return None;
     };
+    if !has_ass_filter() {
+        skip(
+            test,
+            "this ffmpeg has no ass filter (it was built without libass)",
+        );
+        return None;
+    }
     let (width, height, fps) = (320usize, 180usize, 50usize);
     let dir = scratch(&format!("players-{test}"));
     let export = ass(
@@ -178,7 +199,7 @@ fn draw(test: &str, timeline: &Timeline, options: &ChunkOptions, seconds: u32) -
         ))
         .args([
             "-vf",
-            "ass=captions.ass",
+            "ass=filename=captions.ass",
             "-pix_fmt",
             "gray",
             "-f",

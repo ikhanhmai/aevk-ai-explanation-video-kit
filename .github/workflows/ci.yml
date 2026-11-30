@@ -77,7 +77,8 @@ jobs:
         if: runner.os == 'Windows'
         run: choco install ffmpeg --no-progress -y
       - run: ffmpeg -version
-      - run: cargo test --workspace --locked
+      # Run every test binary even after one fails, so one run shows everything a system breaks.
+      - run: cargo test --workspace --locked --no-fail-fast
 
   features:
     name: Test each crate as it is built on its own
