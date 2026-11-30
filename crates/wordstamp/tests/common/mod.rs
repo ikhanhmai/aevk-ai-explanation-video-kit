@@ -87,6 +87,15 @@ pub fn timeline(sentences: &[&[(&str, f64, f64)]]) -> Timeline {
     .unwrap_or_else(|d| panic!("{d:#?}"))
 }
 
+/// One sentence of `n` words, all `word`, each `step` seconds after the one before it and half a
+/// step long. With a `word` that ends a clause every word is a chunk of its own.
+pub fn ticking(n: u32, word: &str, step: f64) -> Timeline {
+    let words: Vec<(&str, f64, f64)> = (0..n)
+        .map(|i| (word, f64::from(i) * step, (f64::from(i) + 0.5) * step))
+        .collect();
+    timeline(&[&words])
+}
+
 /// The `wordstamp` binary built for this test run.
 #[cfg(feature = "cli")]
 pub fn wordstamp() -> Command {

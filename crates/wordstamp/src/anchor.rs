@@ -17,7 +17,7 @@ pub struct Anchor {
     /// The position of the word in its sentence, counted from 0.
     pub token: usize,
     /// The word expected at that position. Trailing `. , ; : ! ?` and `…` are ignored on both
-    /// sides, so `lift` matches `lift.`; everything else, including capitals, must be equal.
+    /// sides, so `load` matches `load.`; everything else, including capitals, must be equal.
     pub text: String,
 }
 
@@ -161,15 +161,15 @@ mod tests {
         Timeline::new(vec![
             Sentence {
                 id: "s01".to_string(),
-                text: Some("A small push makes a big lift.".to_string()),
+                text: Some("A small push lifts a heavy load.".to_string()),
                 words: vec![
                     word("A", 0.1, 0.18),
                     word("small", 0.2, 0.45),
                     word("push", 0.45, 0.8),
-                    word("makes", 0.85, 1.1),
+                    word("lifts", 0.85, 1.1),
                     word("a", 1.1, 1.18),
-                    word("big", 1.2, 1.5),
-                    word("lift.", 1.5, 1.95),
+                    word("heavy", 1.2, 1.5),
+                    word("load.", 1.5, 1.95),
                 ],
             },
             Sentence {
@@ -208,9 +208,9 @@ mod tests {
     #[test]
     fn trailing_punctuation_is_ignored_on_both_sides() {
         let t = timeline();
-        assert_eq!(t.resolve(&anchor("s01", 6, "lift")).unwrap().start, 1.5);
-        assert_eq!(t.resolve(&anchor("s01", 6, "lift.")).unwrap().start, 1.5);
-        assert_eq!(t.resolve(&anchor("s01", 6, "lift!")).unwrap().start, 1.5);
+        assert_eq!(t.resolve(&anchor("s01", 6, "load")).unwrap().start, 1.5);
+        assert_eq!(t.resolve(&anchor("s01", 6, "load.")).unwrap().start, 1.5);
+        assert_eq!(t.resolve(&anchor("s01", 6, "load!")).unwrap().start, 1.5);
         assert_eq!(t.resolve(&anchor("s01", 2, "push,")).unwrap().start, 0.45);
         assert_eq!(t.resolve(&anchor("s02", 0, "push")).unwrap().start, 2.4);
     }
@@ -218,7 +218,7 @@ mod tests {
     #[test]
     fn capitals_and_symbols_are_not_ignored() {
         let t = timeline();
-        for (token, text) in [(0, "a"), (2, "Push"), (6, "Lift")] {
+        for (token, text) in [(0, "a"), (2, "Push"), (6, "Load")] {
             let d = t.resolve(&anchor("s01", token, text)).unwrap_err();
             assert_eq!(d.code, diag::ANCHOR_TEXT, "{text}");
         }
@@ -255,14 +255,14 @@ mod tests {
     #[test]
     fn a_position_beyond_the_sentence_fails() {
         let t = timeline();
-        let d = t.resolve(&anchor("s01", 7, "lift")).unwrap_err();
+        let d = t.resolve(&anchor("s01", 7, "load")).unwrap_err();
         assert_eq!(d.code, diag::ANCHOR_TOKEN);
         assert_eq!(d.pointer, "/sentences/0/words");
         assert_eq!(d.found, "token 7 asked of a sentence of 7 words");
         assert_eq!(d.expected, "a token from 0 to 6");
         assert_eq!(
             d.hint.as_deref(),
-            Some("\"lift\" is token 6 of the sentence now")
+            Some("\"load\" is token 6 of the sentence now")
         );
         let d = t.resolve(&anchor("s01", usize::MAX, "x")).unwrap_err();
         assert_eq!(d.code, diag::ANCHOR_TOKEN);

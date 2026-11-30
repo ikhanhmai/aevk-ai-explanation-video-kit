@@ -3,6 +3,9 @@
 //! Exit codes: 0 success; 1 the timeline is invalid or the anchor does not resolve; 2 usage or
 //! environment problem; 3 internal error (a failure inside wordstamp that was not foreseen).
 
+mod escape;
+
+use escape::{on_one_line, quoted};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -10,6 +13,7 @@ use std::io::{IsTerminal, Read, Write};
 use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
+use wordstamp::diag::{join_warnings, TOO_MANY, TOO_MANY_WARNINGS};
 use wordstamp::{
     ass, chunk, srt, webvtt, Anchor, AssOptions, ChunkOptions, Chunks, Diagnostic, MaxWords,
     Timeline,
@@ -92,6 +96,10 @@ ends, whichever is first. Words are never joined across a sentence end, after
 a word that ends with . , ; : ! ? ... or a dash, or across a pause longer than
 --max-hold.
 
+Warnings (a chunk on screen for less than --min-display, a word wider than
+--max-chars) go to standard error and do not change the exit code. At most
+1000 are listed; when there are more, one last line says so.
+
   -o, --out <FILE>         Write here instead of standard output. The file is
                            written under a temporary name and then renamed.
   --max-words <1|2>        Most words in a chunk (default 2)
@@ -101,7 +109,8 @@ const HELP_EXPORT: &str = "\
 wordstamp export [FILE] --format <srt|vtt|ass> [--out <FILE>] [options] [--json]
 
 Chunks the timeline as `wordstamp chunk` does and writes one caption per
-chunk.
+chunk. Warnings go to standard error and do not change the exit code; at most
+1000 are listed.
 
   --format <srt|vtt|ass>   SubRip, WebVTT or Advanced SubStation Alpha
                            (required)
@@ -273,7 +282,7 @@ impl Cli {
         let value = parse(&text);
         if value.is_none() {
             self.problems
-                .push(format!("--{name} {text:?}: expected {expected}"));
+                .push(format!("--{name} {}: expected {expected}", quoted(&text)));
         }
         value
     }
@@ -291,8 +300,18 @@ fn parse_args(args: Vec<OsString>) -> Cli {
         let arg = match parser.next() {
             Ok(Some(arg)) => arg,
             Ok(None) => break,
+            // the one mistake the parser itself reports: `--lowercase=yes`. The words after it
+            // are still read, so that a `--json` among them is seen
+            Err(lexopt::Error::UnexpectedValue { option, value }) => {
+                cli.problems.push(format!(
+                    "unexpected argument for option '{}': {}",
+                    on_one_line(&option),
+                    quoted(&value.to_string_lossy())
+                ));
+                continue;
+            }
             Err(e) => {
-                cli.problems.push(e.to_string());
+                cli.problems.push(on_one_line(&e.to_string()));
                 break;
             }
         };
@@ -318,13 +337,16 @@ fn parse_args(args: Vec<OsString>) -> Cli {
                 word.push(&rest);
                 let hint = if !rest.is_empty() && Path::new(&word).is_file() {
                     format!(
-                        " (to read the file {:?}, put it after --)",
-                        word.to_string_lossy()
+                        " (to read the file {}, put it after --)",
+                        quoted(&word.to_string_lossy())
                     )
                 } else {
                     String::new()
                 };
-                cli.problems.push(format!("unknown option -{c}{hint}"));
+                cli.problems.push(format!(
+                    "unknown option -{}{hint}",
+                    on_one_line(&c.to_string())
+                ));
                 lost = true;
                 continue;
             }
@@ -343,7 +365,8 @@ fn parse_args(args: Vec<OsString>) -> Cli {
                 .chain(["json", "help", "version"]);
             let hint = nearest(&name, known)
                 .map_or_else(String::new, |n| format!(" (did you mean --{n}?)"));
-            cli.problems.push(format!("unknown option --{name}{hint}"));
+            cli.problems
+                .push(format!("unknown option --{}{hint}", on_one_line(&name)));
             // drop a value given as --name=value; one given as the next word is skipped as "lost"
             let _ = parser.optional_value();
             lost = true;
@@ -363,8 +386,7 @@ fn parse_args(args: Vec<OsString>) -> Cli {
             OsString::new()
         };
         if cli.given.insert(spec.name, value).is_some() {
-            cli.problems
-                .push(format!("--{name} is given more than once"));
+            cli.problems.push(format!("--{name} given more than once"));
         }
     }
     cli
@@ -383,12 +405,16 @@ fn positional(cli: &mut Cli, command_seen: &mut bool, value: OsString) {
             _ => {
                 let shown = value.to_string_lossy();
                 let hint = if Path::new(&value).is_file() {
-                    format!(" (to check a file: wordstamp validate {shown})")
+                    format!(
+                        " (to check a file: wordstamp validate {})",
+                        on_one_line(&shown)
+                    )
                 } else {
                     String::new()
                 };
                 cli.problems.push(format!(
-                    "unknown command {shown:?}; the commands are validate, chunk, export, resolve{hint}"
+                    "unknown command {}; the commands are validate, chunk, export, resolve{hint}",
+                    quoted(&shown)
                 ));
             }
         }
@@ -396,8 +422,8 @@ fn positional(cli: &mut Cli, command_seen: &mut bool, value: OsString) {
         cli.file = Some(value);
     } else {
         cli.problems.push(format!(
-            "unexpected argument {:?}: one timeline file at most",
-            value.to_string_lossy()
+            "unexpected argument {}: one timeline file at most",
+            quoted(&value.to_string_lossy())
         ));
     }
 }
@@ -408,12 +434,25 @@ fn nearest<'a>(wanted: &str, mut known: impl Iterator<Item = &'a str>) -> Option
     known.find(|k| !wanted.is_empty() && (k.starts_with(wanted) || wanted.starts_with(k)))
 }
 
-/// Why a command could not do its work.
+/// Why a command could not do its work. Every one of these is exit code 2.
 enum Failure {
-    /// The command line is wrong: exit code 2.
+    /// The command line is wrong.
     Usage(Vec<String>),
-    /// A file or a stream cannot be read or written: exit code 2.
-    Environment(String),
+    /// The timeline cannot be read, or is not something a timeline is read from.
+    Input(String),
+    /// The result cannot be written, to a file or to standard output.
+    Output(String),
+}
+
+impl Failure {
+    /// The name of the kind in the JSON document, and the message.
+    fn parts(self) -> (&'static str, String) {
+        match self {
+            Failure::Usage(problems) => ("usage", problems.join("\n")),
+            Failure::Input(message) => ("input", message),
+            Failure::Output(message) => ("output", message),
+        }
+    }
 }
 
 /// What a command produced.
@@ -427,13 +466,61 @@ struct Outcome {
     code: u8,
 }
 
+/// What is said when wordstamp itself fails. The panic message is on standard error by then.
+const INTERNAL: &str =
+    "internal error: unexpected failure; please report it with the message above";
+
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
-    let code = std::panic::catch_unwind(|| run(args)).unwrap_or_else(|_| {
-        complain("wordstamp: internal error: unexpected failure; please report it with the message above");
-        3
+    let code = std::panic::catch_unwind(|| run(args.clone())).unwrap_or_else(|_| {
+        report_internal(
+            &args,
+            &mut std::io::stdout().lock(),
+            &mut std::io::stderr().lock(),
+        )
     });
     ExitCode::from(code)
+}
+
+/// Reports a failure inside wordstamp and gives its exit code, 3: one line on standard error
+/// and, when the command line asked for JSON, the document on standard output. A stream that
+/// cannot be written to is left alone: there is nothing more to do, and the exit code still tells.
+fn report_internal(args: &[OsString], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
+    let _ = writeln!(err, "wordstamp: {INTERNAL}");
+    if let Some(document) = internal_document(args) {
+        let _ = out
+            .write_all(pretty(&document).as_bytes())
+            .and_then(|()| out.flush());
+    }
+    3
+}
+
+/// The JSON document of an internal error, when the command line asked for JSON. The arguments
+/// are read here in the plainest way, without the parser: it may be the part that failed.
+fn internal_document(args: &[OsString]) -> Option<Map<String, Value>> {
+    let options: Vec<&OsString> = args.iter().take_while(|a| *a != "--").collect();
+    if !options.iter().any(|a| *a == "--json") {
+        return None;
+    }
+    let command = options
+        .iter()
+        .find_map(|a| a.to_str().and_then(Command::parse));
+    Some(failure_document(command, "internal", INTERNAL, 3))
+}
+
+/// The JSON document of a command that could not do its work: no result, only what went wrong.
+fn failure_document(
+    command: Option<Command>,
+    kind: &str,
+    message: &str,
+    code: u8,
+) -> Map<String, Value> {
+    let mut document = Map::new();
+    document.insert("command".into(), json!(command.map(Command::name)));
+    document.insert("ok".into(), json!(false));
+    document.insert("exit_code".into(), json!(code));
+    document.insert("error".into(), json!({"kind": kind, "message": message}));
+    document
 }
 
 /// Writes a line to standard error. A closed standard error is ignored: there is nowhere left to
@@ -448,7 +535,7 @@ fn emit(text: &str) -> Result<(), Failure> {
     match out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
-        Err(e) => Err(Failure::Environment(format!(
+        Err(e) => Err(Failure::Output(format!(
             "cannot write to standard output: {e}"
         ))),
     }
@@ -486,11 +573,13 @@ fn run(args: Vec<OsString>) -> u8 {
 }
 
 /// Reports a failure, if there is one, and gives the exit code.
+///
+/// The message goes to standard error in both modes. Only a usage problem is followed by the
+/// pointer to the help: a missing file or a full disk is not a mistake in the command line.
 fn finish(result: Result<u8, Failure>, command: Option<Command>, json: bool) -> u8 {
-    let (kind, message, code) = match result {
+    let (kind, message) = match result {
         Ok(code) => return code,
-        Err(Failure::Usage(problems)) => ("usage", problems.join("\n"), 2),
-        Err(Failure::Environment(message)) => ("environment", message, 2),
+        Err(failure) => failure.parts(),
     };
     for line in message.lines() {
         complain(&format!("wordstamp: {line}"));
@@ -503,16 +592,10 @@ fn finish(result: Result<u8, Failure>, command: Option<Command>, json: bool) -> 
         complain(&format!("Try '{help}'."));
     }
     if json {
-        let mut document = Map::new();
-        document.insert("command".into(), json!(command.map(Command::name)));
-        document.insert("ok".into(), json!(false));
-        document.insert("exit_code".into(), json!(code));
-        document.insert("diagnostics".into(), json!([]));
-        document.insert("error".into(), json!({"kind": kind, "message": message}));
         // if this fails too there is nothing more to do; the exit code still tells
-        let _ = emit(&pretty(&document));
+        let _ = emit(&pretty(&failure_document(command, kind, &message, 2)));
     }
-    code
+    2
 }
 
 fn execute(cli: &mut Cli) -> Result<Outcome, Failure> {
@@ -576,9 +659,9 @@ fn execute(cli: &mut Cli) -> Result<Outcome, Failure> {
 
     let (label, bytes) = read_input(cli.file.as_deref())?;
     let shown = if label == "-" {
-        "standard input"
+        "standard input".to_string()
     } else {
-        label.as_str()
+        on_one_line(&label)
     };
     let out = cli
         .given
@@ -593,16 +676,7 @@ fn execute(cli: &mut Cli) -> Result<Outcome, Failure> {
         Ok(timeline) => timeline,
         Err(diagnostics) => {
             let mut report = lines(&diagnostics);
-            // a list that was cut short ends with a line that says so, which is not a problem
-            // of the file
-            let cut = diagnostics
-                .last()
-                .is_some_and(|d| d.code == wordstamp::diag::TOO_MANY);
-            let problems = if cut {
-                format!("more than {}", count(diagnostics.len() - 1, "problem"))
-            } else {
-                count(diagnostics.len(), "problem")
-            };
+            let problems = count_listed(&diagnostics, TOO_MANY, "problem");
             report.push_str(&format!(
                 "invalid timeline: {problems}{}\n",
                 match command {
@@ -669,8 +743,8 @@ fn execute(cli: &mut Cli) -> Result<Outcome, Failure> {
                     )])
                 })?,
             };
-            let mut warnings = chunks.warnings().to_vec();
-            warnings.extend(export.warnings.iter().cloned());
+            // one list for the run, with the limit of one list
+            let warnings = join_warnings(&[chunks.warnings(), &export.warnings]);
             document.insert("format".into(), json!(format.name()));
             document.insert("count".into(), json!(export.cues));
             let summary = format!(
@@ -794,11 +868,18 @@ fn deliver(
     let path = Path::new(path);
     write_atomic(path, product.as_bytes())?;
     document.insert("out".into(), json!(path.to_string_lossy()));
-    let noted = match warnings.len() {
-        0 => String::new(),
-        n => format!(" ({})", count(n, "warning")),
+    let noted = if warnings.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " ({})",
+            count_listed(warnings, TOO_MANY_WARNINGS, "warning")
+        )
     };
-    Ok(format!("{summary} written to {}{noted}\n", path.display()))
+    Ok(format!(
+        "{summary} written to {}{noted}\n",
+        on_one_line(&path.to_string_lossy())
+    ))
 }
 
 fn chunks_value(chunks: &Chunks) -> Value {
@@ -823,6 +904,17 @@ fn count(n: usize, noun: &str) -> String {
         format!("1 {noun}")
     } else {
         format!("{n} {noun}s")
+    }
+}
+
+/// How many diagnostics a list holds, in words. A list that was cut short ends with a notice
+/// (the code `closing`) that says so; the notice is not counted, and the count says "more than".
+fn count_listed(diagnostics: &[Diagnostic], closing: &str, noun: &str) -> String {
+    match diagnostics.split_last() {
+        Some((last, listed)) if last.code == closing => {
+            format!("more than {}", count(listed.len(), noun))
+        }
+        _ => count(diagnostics.len(), noun),
     }
 }
 
@@ -922,30 +1014,30 @@ fn read_input(file: Option<&std::ffi::OsStr>) -> Result<(String, Vec<u8>), Failu
                 .lock()
                 .take(MAX_INPUT_BYTES + 1)
                 .read_to_end(&mut bytes)
-                .map_err(|e| Failure::Environment(format!("cannot read standard input: {e}")))?;
+                .map_err(|e| Failure::Input(format!("cannot read standard input: {e}")))?;
             "-".to_string()
         }
         Some(name) => {
             let path = Path::new(name);
-            let shown = path.display();
+            let shown = on_one_line(&path.to_string_lossy());
             if path.is_dir() {
-                return Err(Failure::Environment(format!(
+                return Err(Failure::Input(format!(
                     "cannot read {shown}: it is a directory"
                 )));
             }
             std::fs::File::open(path)
                 .and_then(|f| f.take(MAX_INPUT_BYTES + 1).read_to_end(&mut bytes))
-                .map_err(|e| Failure::Environment(format!("cannot read {shown}: {e}")))?;
+                .map_err(|e| Failure::Input(format!("cannot read {shown}: {e}")))?;
             path.to_string_lossy().into_owned()
         }
     };
     if bytes.len() as u64 > MAX_INPUT_BYTES {
-        return Err(Failure::Environment(format!(
+        return Err(Failure::Input(format!(
             "{} is larger than 64 MiB; that is not a word timeline",
             if label == "-" {
-                "standard input"
+                "standard input".to_string()
             } else {
-                &label
+                on_one_line(&label)
             }
         )));
     }
@@ -961,8 +1053,8 @@ fn read_input(file: Option<&std::ffi::OsStr>) -> Result<(String, Vec<u8>), Failu
 /// nothing to whoever reads it. A symbolic link is followed, as it is by a shell redirection: the
 /// file it names is the one replaced, and the link stays.
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), Failure> {
-    let shown = path.display();
-    let fail = |why: String| Failure::Environment(format!("cannot write {shown}: {why}"));
+    let shown = on_one_line(&path.to_string_lossy());
+    let fail = |why: String| Failure::Output(format!("cannot write {shown}: {why}"));
     // what the name leads to now, through any symbolic links
     let existing = std::fs::metadata(path).ok();
     if let Some(meta) = &existing {
@@ -1077,6 +1169,149 @@ mod tests {
         names
     }
 
+    fn os(args: &[&str]) -> Vec<OsString> {
+        args.iter().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn a_failure_document_holds_what_went_wrong_and_no_result() {
+        for (failure, kind) in [
+            (Failure::Usage(vec!["a".into(), "b".into()]), "usage"),
+            (Failure::Input("a\nb".into()), "input"),
+            (Failure::Output("a\nb".into()), "output"),
+        ] {
+            let (name, message) = failure.parts();
+            assert_eq!((name, message.as_str()), (kind, "a\nb"));
+        }
+        let document = Value::Object(failure_document(Some(Command::Chunk), "input", "why", 2));
+        assert_eq!(
+            document,
+            json!({
+                "command": "chunk",
+                "ok": false,
+                "exit_code": 2,
+                "error": {"kind": "input", "message": "why"},
+            })
+        );
+        let document = failure_document(None, "usage", "why", 2);
+        assert_eq!(document["command"], Value::Null);
+    }
+
+    #[test]
+    fn an_internal_error_has_a_document_when_json_was_asked_for() {
+        // nothing a user can type makes wordstamp fail this way, so the report is checked here
+        assert!(internal_document(&os(&[])).is_none());
+        assert!(internal_document(&os(&["chunk", "a.json"])).is_none());
+        // a file called --json, after --, is not the option
+        assert!(internal_document(&os(&["validate", "--", "--json"])).is_none());
+
+        let document = internal_document(&os(&["chunk", "a.json", "--json"])).unwrap();
+        assert_eq!(
+            Value::Object(document),
+            json!({
+                "command": "chunk",
+                "ok": false,
+                "exit_code": 3,
+                "error": {"kind": "internal", "message": INTERNAL},
+            })
+        );
+        assert!(INTERNAL.starts_with("internal error: "));
+        // no command was recognised
+        let document = internal_document(&os(&["--json", "frobnicate"])).unwrap();
+        assert_eq!(document["command"], Value::Null);
+        assert_eq!(document["exit_code"], 3);
+        // a non-UTF-8 argument does not get in the way
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStringExt;
+            let odd = OsString::from_vec(vec![0xff, 0xfe]);
+            let document =
+                internal_document(&[odd, OsString::from("--json"), OsString::from("export")])
+                    .unwrap();
+            assert_eq!(document["command"], "export");
+        }
+    }
+
+    #[test]
+    fn an_internal_error_is_one_line_and_with_json_a_document_as_well() {
+        let report = |args: &[&str]| -> (u8, String, String) {
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            let code = report_internal(&os(args), &mut out, &mut err);
+            (
+                code,
+                String::from_utf8(out).unwrap(),
+                String::from_utf8(err).unwrap(),
+            )
+        };
+        let line = format!("wordstamp: {INTERNAL}\n");
+        // text mode: the line on standard error, nothing on standard output
+        assert_eq!(
+            report(&["chunk", "a.json"]),
+            (3, String::new(), line.clone())
+        );
+        // with --json: the same line, and the document on standard output
+        let (code, out, err) = report(&["chunk", "a.json", "--json"]);
+        assert_eq!((code, err), (3, line));
+        assert!(out.starts_with("{\n") && out.ends_with("}\n"), "{out}");
+        let document: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(
+            document,
+            json!({
+                "command": "chunk",
+                "ok": false,
+                "exit_code": 3,
+                "error": {"kind": "internal", "message": INTERNAL},
+            })
+        );
+
+        // streams that take nothing do not turn the report into a second failure
+        struct Closed;
+        impl Write for Closed {
+            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("closed"))
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Err(std::io::Error::other("closed"))
+            }
+        }
+        assert_eq!(
+            report_internal(&os(&["chunk", "--json"]), &mut Closed, &mut Closed),
+            3
+        );
+    }
+
+    #[test]
+    fn a_list_that_was_cut_is_counted_as_more_than_what_it_lists() {
+        let timeline = Timeline::from_json(
+            r#"{"format": "wordstamp/timeline/0.0", "sentences": [{"id": "s01",
+                "words": [{"text": "electroencephalograph", "start": 0.1, "end": 0.4},
+                          {"text": "hums.", "start": 0.4, "end": 0.9}]}]}"#,
+        )
+        .unwrap();
+        let chunks = chunk(&timeline, &ChunkOptions::default());
+        let warnings = chunks.warnings();
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(
+            count_listed(&[], TOO_MANY_WARNINGS, "warning"),
+            "0 warnings"
+        );
+        assert_eq!(
+            count_listed(warnings, TOO_MANY_WARNINGS, "warning"),
+            "1 warning"
+        );
+        // the same list closed by the notice: the notice is not one of the warnings
+        let mut closed = warnings.to_vec();
+        closed.push(Diagnostic {
+            code: TOO_MANY_WARNINGS,
+            ..warnings[0].clone()
+        });
+        assert_eq!(
+            count_listed(&closed, TOO_MANY_WARNINGS, "warning"),
+            "more than 1 warning"
+        );
+        assert_eq!(count_listed(&closed, TOO_MANY, "problem"), "2 problems");
+    }
+
     #[test]
     fn a_new_file_and_a_replaced_file_leave_nothing_else_behind() {
         let dir = scratch("plain");
@@ -1165,7 +1400,7 @@ mod tests {
         // a link that leads back to itself is refused
         let round = dir.join("a").join("round.srt");
         symlink("round.srt", &round).unwrap();
-        let Err(Failure::Environment(message)) = write_atomic(&round, b"x") else {
+        let Err(Failure::Output(message)) = write_atomic(&round, b"x") else {
             panic!("a link to itself was written");
         };
         assert!(
@@ -1196,7 +1431,7 @@ mod tests {
         let sub = dir.join("sub");
         std::fs::create_dir(&sub).unwrap();
         for target in [sub.clone(), dir.join("missing").join("out.json")] {
-            let Err(Failure::Environment(message)) = write_atomic(&target, b"x") else {
+            let Err(Failure::Output(message)) = write_atomic(&target, b"x") else {
                 panic!("{} was written", target.display());
             };
             assert!(message.starts_with("cannot write "), "{message}");

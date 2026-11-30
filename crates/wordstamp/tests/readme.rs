@@ -171,11 +171,98 @@ fn the_commands_print_what_the_readme_shows() {
             commands += 1;
         }
     }
-    assert_eq!(commands, 15, "every example was found and run");
-    assert_eq!(exit_codes, 3);
+    assert_eq!(commands, 16, "every example was found and run");
+    assert_eq!(exit_codes, 4);
     // the example with --out wrote its file beside the copies, not into the crate
     assert!(dir.join("words.json").is_file());
     assert!(!crate_dir().join("words.json").exists());
+}
+
+/// `jq`, when it is installed and can start.
+fn jq() -> Option<std::process::Command> {
+    let probe = std::process::Command::new("jq")
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    probe
+        .is_ok_and(|status| status.success())
+        .then(|| std::process::Command::new("jq"))
+}
+
+#[test]
+fn the_example_that_fills_a_scene_does_what_the_readme_says() {
+    use serde_json::{json, Value};
+    let text = readme();
+    let example: Vec<String> = blocks(&text, "sh")
+        .into_iter()
+        .filter(|block| block.contains("jq "))
+        .collect();
+    assert_eq!(example.len(), 1, "one example with jq");
+    let lines: Vec<&str> = example[0].lines().collect();
+    assert_eq!(lines.len(), 2, "{lines:?}");
+
+    let dir = scratch("readme-scene");
+    std::fs::create_dir_all(dir.join("timelines")).unwrap();
+    std::fs::copy(
+        crate_dir().join("timelines/lift.json"),
+        dir.join("timelines/lift.json"),
+    )
+    .unwrap();
+
+    // the first line is wordstamp's: it writes the chunks to a file
+    let (shown, code) = shell(&dir, lines[0]);
+    assert_eq!(code, 0, "{shown}");
+    assert_eq!(shown, "17 chunks from 31 words written to c.json\n");
+    let chunks: Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("c.json")).unwrap()).unwrap();
+    assert_eq!(chunks["chunks"].as_array().unwrap().len(), 17);
+    assert_eq!(chunks["chunks"][3]["words"][0]["text"], "load");
+
+    // the second line is jq's: `jq <arguments> scene.json > with-captions.json`
+    let mut arguments = words(lines[1]);
+    assert_eq!(arguments.remove(0), "jq", "{}", lines[1]);
+    assert_eq!(
+        arguments[arguments.len() - 3..],
+        ["scene.json", ">", "with-captions.json"],
+        "{}",
+        lines[1]
+    );
+    arguments.truncate(arguments.len() - 2);
+    let Some(mut jq) = jq() else {
+        eprintln!(
+            "note: the_example_that_fills_a_scene_does_what_the_readme_says ran only its \
+             wordstamp line: jq is not installed"
+        );
+        return;
+    };
+    // a stand-in for a scene: a captions block with a style and old chunks, and something else
+    let scene = json!({
+        "meta": {"duration": 12},
+        "captions": {
+            "style": {"y": 0.87},
+            "chunks": [{"words": [{"text": "old", "start": 0.0}], "end": 1.0}],
+        },
+    });
+    std::fs::write(dir.join("scene.json"), scene.to_string()).unwrap();
+    let output = jq
+        .current_dir(&dir)
+        .args(&arguments)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "jq failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let filled: Value = serde_json::from_slice(&output.stdout).unwrap();
+    // the chunks of the block are wordstamp's, and nothing else has changed
+    assert_eq!(filled["captions"]["chunks"], chunks["chunks"]);
+    let mut rest = filled.clone();
+    rest["captions"]["chunks"] = scene["captions"]["chunks"].clone();
+    assert_eq!(rest, scene);
 }
 
 #[test]
@@ -246,18 +333,20 @@ fn every_option_in_the_help_is_in_the_readme_and_the_other_way_round() {
     help.push_str(&run(&["--help"]).stdout);
     let in_help = options(&help);
     assert!(in_help.len() >= 19, "{in_help:?}");
-    // options of cargo in the install section are not options of wordstamp
-    let cargo = [
+    // options of cargo in the install section, and of jq in the example that fills a scene, are
+    // not options of wordstamp
+    let of_other_tools = [
         "--locked",
         "--path",
         "--release",
         "--lib",
         "--no-default-features",
         "--target",
+        "--slurpfile",
     ];
     let in_readme: Vec<String> = options(&text)
         .into_iter()
-        .filter(|o| !cargo.contains(&o.as_str()))
+        .filter(|o| !of_other_tools.contains(&o.as_str()))
         .collect();
     assert_eq!(in_readme, in_help);
 }

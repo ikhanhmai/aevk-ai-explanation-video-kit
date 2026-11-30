@@ -3,7 +3,7 @@
   "sentences": [
     {
       "id": "s01",
-      "text": "A very small push makes a big lift.",
+      "text": "A very small push lifts a heavy load.",
       "words": [
         {
           "text": "A",
@@ -21,7 +21,7 @@
           "end": 0.8
         },
         {
-          "text": "makes",
+          "text": "lifts",
           "start": 0.85,
           "end": 1.1
         },
@@ -31,12 +31,12 @@
           "end": 1.18
         },
         {
-          "text": "big",
+          "text": "heavy",
           "start": 1.2,
           "end": 1.5
         },
         {
-          "text": "lift.",
+          "text": "load.",
           "start": 1.5,
           "end": 1.95
         }

@@ -235,3 +235,55 @@ fn files_are_plain_utf8_with_line_feeds() {
         assert!(text.ends_with('\n') && !text.ends_with("\n\n"));
     }
 }
+
+#[test]
+fn warnings_about_moved_captions_are_listed_up_to_a_thousand() {
+    use wordstamp::diag;
+    // a word every 0.2 ms: no caption fills a step of any of the three formats
+    let ticking = |n: u32| chunk(&ticking(n, "tick.", 0.0002), &ChunkOptions::default());
+    let exports = |chunks: &Chunks| {
+        [
+            srt(chunks),
+            webvtt(chunks),
+            ass(chunks, &AssOptions::default()).unwrap(),
+        ]
+    };
+    for out in exports(&ticking(1000)) {
+        assert_eq!(out.cues, 1000);
+        assert_eq!(out.warnings.len(), 1000);
+        assert!(out.warnings.iter().all(|d| d.code == diag::CUE_MOVED));
+    }
+    for out in exports(&ticking(5000)) {
+        // every caption is written
+        assert_eq!(out.cues, 5000);
+        assert_eq!(out.warnings.len(), 1001);
+        assert!(out.warnings[..1000]
+            .iter()
+            .all(|d| d.code == diag::CUE_MOVED));
+        assert_eq!(out.warnings[999].pointer, "/sentences/0/words/999");
+        let last = &out.warnings[1000];
+        assert_eq!(last.code, diag::TOO_MANY_WARNINGS);
+        assert_eq!(last.severity, wordstamp::Severity::Warning);
+        assert_eq!(last.pointer, "");
+    }
+
+    // the two lists of one run, joined: the warnings of chunking first, one notice at the end
+    let chunks = ticking(5000);
+    let out = srt(&chunks);
+    let joined = diag::join_warnings(&[chunks.warnings(), &out.warnings]);
+    assert_eq!(joined.len(), 1001);
+    assert!(joined[..1000].iter().all(|d| d.code == diag::SHORT_CHUNK));
+    assert_eq!(joined[1000].code, diag::TOO_MANY_WARNINGS);
+    let chunks = ticking(600);
+    let out = srt(&chunks);
+    let joined = diag::join_warnings(&[chunks.warnings(), &out.warnings]);
+    let count = |code: &str| joined.iter().filter(|d| d.code == code).count();
+    assert_eq!(
+        (
+            count(diag::SHORT_CHUNK),
+            count(diag::CUE_MOVED),
+            count(diag::TOO_MANY_WARNINGS)
+        ),
+        (599, 401, 1)
+    );
+}

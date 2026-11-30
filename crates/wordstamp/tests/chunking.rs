@@ -55,12 +55,12 @@ fn the_sample_timeline() {
         texts(&chunks),
         [
             "A small",
-            "push makes",
-            "a big",
-            "lift.",
+            "push lifts",
+            "a heavy",
+            "load.",
             "Oil cannot",
             "be squeezed,",
-            "so the",
+            "and the",
             "pressure spreads",
             "evenly.",
             "A piston",
@@ -437,7 +437,7 @@ fn one_word_per_chunk_on_request() {
             "A@0.1..0.2",
             "small@0.2..0.45",
             "push@0.45..0.85",
-            "makes@0.85..1.1"
+            "lifts@0.85..1.1"
         ]
     );
     assert_golden("tests/golden/lift.per-word.chunks.json", &chunks.to_json());
@@ -517,4 +517,63 @@ fn the_json_has_exactly_the_documented_shape() {
         assert!(end > last_start);
         previous_end = end;
     }
+}
+
+#[test]
+fn warnings_are_listed_up_to_a_thousand_and_the_chunks_are_complete() {
+    // every word ends a clause and is on screen for 0.02 s: a warning for each but the last
+    let short = |n: u32| chunk(&ticking(n, "tick.", 0.02), &defaults());
+    let chunks = short(1001);
+    assert_eq!(chunks.chunks().len(), 1001);
+    assert_eq!(chunks.warnings().len(), 1000);
+    assert!(chunks
+        .warnings()
+        .iter()
+        .all(|d| d.code == diag::SHORT_CHUNK));
+
+    for n in [1002, 30_000] {
+        let chunks = short(n);
+        assert_eq!(chunks.chunks().len(), n as usize);
+        let warnings = chunks.warnings();
+        assert_eq!(warnings.len(), 1001, "{n}");
+        assert_eq!(warnings[999].pointer, "/sentences/0/words/999");
+        let last = &warnings[1000];
+        assert_eq!(last.code, diag::TOO_MANY_WARNINGS);
+        assert_eq!(last.severity, wordstamp::Severity::Warning);
+        assert_eq!(last.pointer, "");
+        assert_eq!(last.found, "more than 1000 warnings");
+        assert_eq!(last.expected, "at most 1000, the most that are listed");
+        assert_eq!(
+            last.hint.as_deref(),
+            Some("the output is complete; only the list of warnings was cut")
+        );
+        // the last chunk is as it would be in a short timeline
+        let end = chunks.chunks().last().unwrap().end;
+        assert!(
+            (end - (f64::from(n - 1) * 0.02 + 0.31)).abs() < 1e-9,
+            "{end}"
+        );
+    }
+
+    // both kinds of warning share the one limit: a word wider than the guard, shown too briefly
+    let both = chunk(&ticking(2000, "electroencephalograph.", 0.02), &defaults());
+    let codes: Vec<&str> = both.warnings().iter().map(|d| d.code).collect();
+    assert_eq!(codes.len(), 1001);
+    assert_eq!(
+        codes[..4],
+        [
+            diag::WIDE_WORD,
+            diag::SHORT_CHUNK,
+            diag::WIDE_WORD,
+            diag::SHORT_CHUNK
+        ]
+    );
+    assert_eq!(codes[1000], diag::TOO_MANY_WARNINGS);
+    assert_eq!(
+        codes
+            .iter()
+            .filter(|c| **c == diag::TOO_MANY_WARNINGS)
+            .count(),
+        1
+    );
 }

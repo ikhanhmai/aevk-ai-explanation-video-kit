@@ -1,5 +1,7 @@
 # wordstamp
 
+Part of the [AI Explanation Video Kit](https://github.com/ikhanhmai/aevk-ai-explanation-video-kit).
+
 Word timelines for narrated video, and the captions made from them.
 
 A *word timeline* is a JSON file that says when each word of a script is spoken. wordstamp defines
@@ -44,15 +46,15 @@ Developed and tested with Rust 1.97 on Linux x86-64. The examples below are run 
   "sentences": [
     {
       "id": "s01",
-      "text": "A small push makes a big lift.",
+      "text": "A small push lifts a heavy load.",
       "words": [
         {"text": "A", "start": 0.10, "end": 0.18},
         {"text": "small", "start": 0.20, "end": 0.45},
         {"text": "push", "start": 0.45, "end": 0.80},
-        {"text": "makes", "start": 0.85, "end": 1.10},
+        {"text": "lifts", "start": 0.85, "end": 1.10},
         {"text": "a", "start": 1.10, "end": 1.18},
-        {"text": "big", "start": 1.20, "end": 1.50},
-        {"text": "lift.", "start": 1.50, "end": 1.95}
+        {"text": "heavy", "start": 1.20, "end": 1.50},
+        {"text": "load.", "start": 1.50, "end": 1.95}
       ]
     }
   ]
@@ -66,7 +68,7 @@ Developed and tested with Rust 1.97 on Linux x86-64. The examples below are run 
 | `sentences[].id` | yes | 1 to 64 characters from `A-Z a-z 0-9 _ . -`, unique in the file. |
 | `sentences[].text` | no | The sentence as written in the script. |
 | `sentences[].words` | yes | The words of the sentence, at least one. |
-| `words[].text` | yes | What a caption shows for the word: `push`, `lift.`, `45%`, `$5`, `-40`. |
+| `words[].text` | yes | What a caption shows for the word: `push`, `load.`, `45%`, `$5`, `-40`. |
 | `words[].start`, `words[].end` | yes | When the word is spoken, in seconds from the start of the audio. |
 
 The rules, each with the code it is reported under:
@@ -123,7 +125,7 @@ WS0101 /format: found "wordstamp/timeline/1.0"; expected "wordstamp/timeline/0.0
 WS0109 /sentences/0/words/2/start: found a start at 0.4 s while the word before it ends at 0.45 s; expected a start at 0.45 s or later: words are in time order and do not overlap (hint: the word before it is /sentences/0/words/1)
 WS0003 /sentences/0/words/3/score: found the unknown key "score"; expected one of: text, start, end
 WS0108 /sentences/0/words/4: found a word that starts at 1.1 s and ends at 1.1 s; expected a start before the end, by at least a microsecond
-WS0110 /sentences/0/words: found 6 words; expected 7 words, one for each token of the sentence text (the text goes on with "lift.") (hint: the words must be the text split at white space; time the sentence again after editing it)
+WS0110 /sentences/0/words: found 6 words; expected 7 words, one for each token of the sentence text (the text goes on with "load.") (hint: the words must be the text split at white space; time the sentence again after editing it)
 WS0103 /sentences/1/id: found the id "s01" a second time; expected an id no other sentence has (hint: it is first used at /sentences/0/id)
 WS0105 /sentences/1/words/0/text: found an empty string; expected a word with visible text (hint: remove the word; a pause needs no entry)
 WS0004 /sentences/1/words/1: found no key "start"; expected "start" with the start in seconds (hint: add "start" to the object at /sentences/1/words/1)
@@ -136,9 +138,11 @@ $ echo $?
 ```
 
 Each line is a diagnostic: a stable code, a JSON pointer into the file, what was found, what was
-expected and, where there is an obvious one, a hint. A diagnostic is always one line: control and
-invisible characters of a key that a pointer names are printed as `\u{...}`. With `--json` the
-pointer is the exact one:
+expected and, where there is an obvious one, a hint. A diagnostic is always one line. A control
+character, a line break or an invisible character in a value that a message shows (a key that a
+pointer names, a word, a file name, something typed on the command line) is printed as `\u{...}`
+with at least four hexadecimal digits: a line break is `\u{000a}`, a tab `\u{0009}`. With `--json`
+the pointer is the exact one:
 
 ```text
 $ wordstamp validate tests/fixtures/invalid/words-overlap.json --json
@@ -171,16 +175,16 @@ Cuts the timeline into caption chunks and writes them as JSON, one chunk per lin
 $ wordstamp chunk timelines/lift.json | head -n 6
 {"chunks": [
   {"words": [{"text": "A", "start": 0.1}, {"text": "small", "start": 0.2}], "end": 0.45},
-  {"words": [{"text": "push", "start": 0.45}, {"text": "makes", "start": 0.85}], "end": 1.1},
-  {"words": [{"text": "a", "start": 1.1}, {"text": "big", "start": 1.2}], "end": 1.5},
-  {"words": [{"text": "lift.", "start": 1.5}], "end": 2.25},
+  {"words": [{"text": "push", "start": 0.45}, {"text": "lifts", "start": 0.85}], "end": 1.1},
+  {"words": [{"text": "a", "start": 1.1}, {"text": "heavy", "start": 1.2}], "end": 1.5},
+  {"words": [{"text": "load.", "start": 1.5}], "end": 2.25},
   {"words": [{"text": "Oil", "start": 2.4}, {"text": "cannot", "start": 2.62}], "end": 3.0},
 ```
 
 A chunk appears with its first word. Each word carries its own `start`, which is when it appears:
 the start of the word in the timeline, unchanged. `end` is when the chunk leaves the screen. The
 output holds nothing else. It is the shape that the `chunks` of the `captions` block in a
-`flatshade` scene take.
+`flatshade` scene take; [Captions in a scene](#captions-in-a-scene) shows how to put them there.
 
 The rules:
 
@@ -203,7 +207,9 @@ The rules:
 - A single word longer than the width guard stays one chunk, and a warning (WS0302) names it.
 
 The width guard counts characters (Unicode scalar values), not pixels. Whether a chunk fits the
-frame in a given font is a question for the renderer.
+frame in a given font is a question for the renderer: `flatshade check` measures every caption
+chunk of a scene in the scene's font and reports one that does not fit the frame or its margin.
+So a WS0302 warning is a reason to run that check, not a verdict.
 
 ```text
 $ wordstamp chunk timelines/lift.json --lowercase --strip-punctuation | tail -n 5
@@ -218,8 +224,9 @@ $ wordstamp chunk timelines/lift.json --lowercase --strip-punctuation | tail -n 
 else: `45%.` becomes `45%`, `3.5` stays `3.5`, and closing quotes or brackets after the punctuation
 are kept. It knows no abbreviations: `U.S.` becomes `U.S`.
 
-Warnings go to standard error and do not change the exit code. With one word per chunk, the "A"
-that opens the third sentence is on screen for 0.08 s:
+Warnings go to standard error and do not change the exit code. They are listed up to 1000; when
+there are more, the list ends with one line that says so (WS0007), and the chunks are complete all
+the same. With one word per chunk, the "A" that opens the third sentence is on screen for 0.08 s:
 
 ```text
 $ wordstamp chunk timelines/lift.json --max-words 1 --out words.json
@@ -228,7 +235,29 @@ WS0301 warning /sentences/2/words/0: found the chunk "A" on screen for 0.08 s; e
 ```
 
 Options: `--out <FILE>` (or `-o`), `--max-words <1|2>`, `--max-chars <N>`, `--max-hold <SECONDS>`,
-`--min-display <SECONDS>`, `--lowercase`, `--strip-punctuation`.
+`--min-display <SECONDS>`, `--lowercase`, `--strip-punctuation`. An option that takes a value may
+be given once.
+
+#### Captions in a scene
+
+wordstamp does not write into a scene. The chunks go into the `captions` block of a `flatshade`
+scene with any tool that edits JSON. An example that needs the `jq` command, where `scene.json`
+stands for a scene of your own that has a `captions` block:
+
+```sh
+wordstamp chunk timelines/lift.json --lowercase --strip-punctuation --out c.json
+jq --slurpfile c c.json '.captions.chunks = $c[0].chunks' scene.json > with-captions.json
+```
+
+The second line replaces the chunks of the block and keeps its style. Then
+`flatshade validate with-captions.json` reads the result, and `flatshade check` measures the
+captions.
+
+The renderer is stricter about time than this format is. A scene lasts at most 3600 s, so the
+renderer takes caption times up to 3600 s, where a timeline may run to 86400 s. And every chunk
+has to start before the last frame of the scene; one that does not is an error there, while a
+chunk that only ends after the scene is cut off at its end. The sample timeline runs for 11 s and
+its last chunk starts at 9.96 s; for a shorter scene, cut the timeline first.
 
 ### export
 
@@ -243,11 +272,11 @@ A small
 
 2
 00:00:00,450 --> 00:00:01,100
-push makes
+push lifts
 
 3
 00:00:01,100 --> 00:00:01,500
-a big
+a heavy
 ```
 
 ```text
@@ -291,7 +320,8 @@ the `Style:` line for anything else.
 Timestamps are the nearest millisecond (SRT, WebVTT) or centisecond (ASS) to the exact time, halves
 rounded up. A caption shorter than one such step would come out empty; it is written one step long
 instead, later captions wait if they have to, and a warning (WS0401) names each caption that was
-moved.
+moved. The warnings of chunking and these are one list, with the limit of 1000 described under
+`chunk`.
 
 #### Text that looks like markup
 
@@ -344,7 +374,7 @@ $ echo $?
 ```
 
 This is the point of the text in an anchor: an index alone would silently move a cue to another
-word. Trailing `.` `,` `;` `:` `!` `?` and `…` are ignored on both sides, so `lift` matches `lift.`
+word. Trailing `.` `,` `;` `:` `!` `?` and `…` are ignored on both sides, so `load` matches `load.`
 and adding a comma does not break an anchor. Capitals and symbols are compared: `40` does not match
 `-40%`.
 
@@ -383,8 +413,13 @@ was. A file that is replaced passes its permissions on to the new one. A symboli
 followed: the file it names is replaced and the link stays. A device or a named pipe
 (`--out /dev/null`) is not replaced: the output is written into it.
 
-The JSON document always has `command`, `ok`, `exit_code` and `diagnostics`, and `file` once a
-timeline was read (`-` for standard input). On success it also has:
+When standard output is a pipe and its reader stops early, as in `wordstamp chunk ... | head`,
+wordstamp stops writing and ends as it would have otherwise; that is not an error.
+
+The JSON document is one object. It always has `command` (the name of the command, or `null` when
+none was recognised), `ok` (whether the exit code is 0) and `exit_code`. When the command did its
+work (exit code 0 or 1) it also has `diagnostics` and `file` (the timeline as it was named, `-`
+for standard input), and on success:
 
 | Command | Keys |
 |---|---|
@@ -393,12 +428,45 @@ timeline was read (`-` for standard input). On success it also has:
 | `export` | `format`, `count` (captions), `out`, and `text` when `out` is `null` |
 | `resolve` | `anchor`, `start`, `end`, `pointer` (to the word in the timeline), `word` |
 
-Warnings are in `diagnostics` with `"severity": "warning"`; they leave `ok` true. A usage or
-environment problem adds `error` with a `kind` (`usage` or `environment`) and a `message`; the same
-message is printed on standard error.
+Each entry of `diagnostics` has `code`, `severity` (`error` or `warning`), `pointer`, `found`,
+`expected` and `hint` (`null` when there is none). Warnings leave `ok` true. Times are in seconds
+with at most six decimals.
+
+When the command could not do its work (exit code 2 or 3) the document has no result: beside the
+three keys above it holds only `error`, with a `kind` and a `message`. The message is printed on
+standard error as well, with or without `--json`.
+
+| `kind` | Exit code | Meaning |
+|---|---|---|
+| `usage` | 2 | The command line is wrong: an unknown command or option, a value that is not accepted, an option that takes a value given twice. |
+| `input` | 2 | The timeline cannot be read: no such file, a directory, more than 64 MiB. |
+| `output` | 2 | The result cannot be written, to the file given to `--out` or to standard output. |
+| `internal` | 3 | A failure inside wordstamp that was not foreseen. |
+
+wordstamp runs no other program, so it has no failure of the kind `environment`.
 
 ```text
-$ wordstamp chunk timelines/lift.json --max-words 3 --max-hold soon
+$ wordstamp validate timelines --json
+wordstamp: cannot read timelines: it is a directory
+{
+  "command": "validate",
+  "error": {
+    "kind": "input",
+    "message": "cannot read timelines: it is a directory"
+  },
+  "exit_code": 2,
+  "ok": false
+}
+$ echo $?
+2
+```
+
+After a usage problem, and only then, the last line on standard error points to the help. The
+problems of a command line are reported together:
+
+```text
+$ wordstamp chunk timelines/lift.json --max-words 3 --max-hold soon --out a.json -o b.json
+wordstamp: --out given more than once
 wordstamp: --max-words "3": expected 1 or 2
 wordstamp: --max-hold "soon": expected a number of seconds from 0 to 3600
 Try 'wordstamp chunk --help'.
@@ -425,6 +493,7 @@ $ echo $?
 | WS0004 | error | A required key is missing. |
 | WS0005 | error | A value has the wrong JSON type. |
 | WS0006 | error | More problems than are listed: the check stopped after 1000. |
+| WS0007 | warning | More warnings than are listed: the list stops after 1000. |
 | WS0101 | error | `format` is not `wordstamp/timeline/0.0`. |
 | WS0102 | error | A sentence id is empty, longer than 64 characters or uses characters outside `A-Z a-z 0-9 _ . -`. |
 | WS0103 | error | Two sentences share an id. |
@@ -478,6 +547,13 @@ A `Timeline` can only be built through `Timeline::from_json`, `Timeline::from_sl
 `Timeline::new`, which all apply the rules above, and `Chunks` only through `chunk`. The functions
 that take them therefore have no way to fail on their content. `Timeline::to_json` writes the
 format back.
+
+`Chunks::warnings` and the `warnings` of an export each hold at most 1000 warnings, closed by one
+WS0007 notice when there were more; `diag::join_warnings` makes one such list of several.
+
+The reader does not work when the `arbitrary_precision` feature of `serde_json` is switched on
+anywhere in the same build: with it every number in a timeline is refused as not being a number
+(WS0005). Nothing in this crate switches it on.
 
 The library does no file or network access and builds for `wasm32-unknown-unknown` without the
 `cli` feature:

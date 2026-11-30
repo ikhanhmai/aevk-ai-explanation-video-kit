@@ -4,7 +4,7 @@
 //! [`MaxWords::One`](crate::MaxWords::One).
 
 use crate::chunk::{end_micros, Chunk, Chunks};
-use crate::diag::{self, Diagnostic};
+use crate::diag::{self, Diagnostic, Sink};
 use crate::json::quote;
 use crate::time::{ass_stamp, micros_clamped, plain_seconds, round_to, srt_stamp, vtt_stamp};
 use std::time::Duration;
@@ -16,7 +16,10 @@ pub struct Export {
     pub text: String,
     /// The number of captions written.
     pub cues: usize,
-    /// Captions whose times had to be moved because they are shorter than the format can time.
+    /// Captions whose times had to be moved because they are shorter than the format can time:
+    /// the first 1000 of them, and one
+    /// [`TOO_MANY_WARNINGS`](crate::diag::TOO_MANY_WARNINGS) notice at the end when there are
+    /// more. The file is complete either way.
     pub warnings: Vec<Diagnostic>,
 }
 
@@ -45,7 +48,7 @@ fn cues<'a>(
     least_end: fn(&Chunk) -> u64,
 ) -> (Vec<Cue<'a>>, Vec<Diagnostic>) {
     let mut out = Vec::with_capacity(chunks.chunks().len());
-    let mut warnings = Vec::new();
+    let mut warnings = Sink::default();
     let mut previous_end = 0;
     for chunk in chunks.chunks() {
         let exact_start = micros_clamped(chunk.start());
@@ -55,10 +58,10 @@ fn cues<'a>(
         let start = nearest_start.max(previous_end);
         let end = nearest_end.max(start + 1).max(least_end(chunk));
         if start != nearest_start || end != nearest_end {
-            let pointer = chunk.words.first().map_or_else(String::new, |w| {
-                format!("/sentences/{}/words/{}", w.sentence, w.token)
-            });
-            warnings.push(
+            warnings.push_with(|| {
+                let pointer = chunk.words.first().map_or_else(String::new, |w| {
+                    format!("/sentences/{}/words/{}", w.sentence, w.token)
+                });
                 Diagnostic::warning(
                     diag::CUE_MOVED,
                     pointer,
@@ -74,13 +77,13 @@ fn cues<'a>(
                     "it is written as {} to {}",
                     stamp(start),
                     stamp(end)
-                )),
-            );
+                ))
+            });
         }
         previous_end = end;
         out.push(Cue { start, end, chunk });
     }
-    (out, warnings)
+    (out, warnings.finish_warnings())
 }
 
 fn no_least_end(_: &Chunk) -> u64 {

@@ -2,6 +2,8 @@
 //! reader that reports the keys nobody asked for.
 
 use crate::diag::{self, Diagnostic, Sink, MAX_PROBLEMS};
+pub(crate) use crate::escape::is_invisible;
+use crate::escape::quoted;
 use serde::de::{DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Number, Value};
 use std::cell::RefCell;
@@ -27,67 +29,20 @@ pub(crate) fn item(pointer: &str, index: usize) -> String {
     format!("{pointer}/{index}")
 }
 
-/// The string in double quotes, shortened when long, with invisible characters escaped.
+/// The longest value quoted in full in a diagnostic, in characters.
+const QUOTE_LIMIT: usize = 48;
+
+/// The string in double quotes on one line, as [`quoted`] writes it, shortened when long.
 pub(crate) fn quote(s: &str) -> String {
-    let mut out = String::from("\"");
-    for (n, c) in s.chars().enumerate() {
-        if n == 48 {
-            out.push_str("...");
-            break;
-        }
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\t' => out.push_str("\\t"),
-            c if c.is_control() || (c.is_whitespace() && c != ' ') || is_invisible(c) => {
-                out.push_str(&format!("\\u{{{:04x}}}", c as u32));
-            }
-            c => out.push(c),
+    match s.char_indices().nth(QUOTE_LIMIT) {
+        None => quoted(s),
+        Some((cut, _)) => {
+            let mut out = quoted(&s[..cut]);
+            out.pop();
+            out.push_str("...\"");
+            out
         }
     }
-    out.push('"');
-    out
-}
-
-/// The text with every character that could break a line or steer a terminal written as
-/// `\u{...}`: control characters, line and paragraph separators, and the invisible ones. Nothing
-/// else is changed and nothing is cut.
-pub(crate) fn on_one_line(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        if c.is_control() || (c.is_whitespace() && c != ' ') || is_invisible(c) {
-            out.push_str(&format!("\\u{{{:04x}}}", c as u32));
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
-
-/// Characters that take no space and draw nothing: joiners, direction marks, variation selectors,
-/// fillers. A word made only of these is an empty word.
-pub(crate) fn is_invisible(c: char) -> bool {
-    matches!(
-        c as u32,
-        0x00AD
-            | 0x034F
-            | 0x061C
-            | 0x115F
-            | 0x1160
-            | 0x17B4
-            | 0x17B5
-            | 0x180B..=0x180F
-            | 0x200B..=0x200F
-            | 0x202A..=0x202E
-            | 0x2060..=0x206F
-            | 0x3164
-            | 0xFE00..=0xFE0F
-            | 0xFEFF
-            | 0xFFA0
-            | 0x1D173..=0x1D17A
-            | 0xE0000..=0xE0FFF
-    )
 }
 
 /// A short description of a JSON value for the `found` part of a diagnostic.
@@ -406,11 +361,17 @@ mod tests {
 
     #[test]
     fn quote_shortens_and_escapes() {
-        assert_eq!(quote("a\"b\\c\nd"), "\"a\\\"b\\\\c\\nd\"");
+        assert_eq!(quote("a\"b\\c\nd"), "\"a\\\"b\\\\c\\u{000a}d\"");
         assert_eq!(quote("\u{200b}"), "\"\\u{200b}\"");
         assert_eq!(quote("a\u{a0}b"), "\"a\\u{00a0}b\"");
+        assert_eq!(quote("a\tb"), "\"a\\u{0009}b\"");
         let long = "x".repeat(60);
         assert_eq!(quote(&long), format!("\"{}...\"", "x".repeat(48)));
+        // exactly at the limit nothing is cut; the limit counts characters, not bytes
+        let exact = "\u{e9}".repeat(48);
+        assert_eq!(quote(&exact), format!("\"{exact}\""));
+        let over = "\u{e9}".repeat(49);
+        assert_eq!(quote(&over), format!("\"{exact}...\""));
     }
 
     #[test]
@@ -463,19 +424,6 @@ mod tests {
         assert_eq!(found[0].pointer, "/k0000");
         assert_eq!(found[MAX_PROBLEMS - 1].pointer, "/k0999");
         assert_eq!(found[MAX_PROBLEMS].code, diag::TOO_MANY);
-    }
-
-    #[test]
-    fn on_one_line_escapes_only_what_breaks_a_line() {
-        assert_eq!(on_one_line("/a b/\u{e9}~1"), "/a b/\u{e9}~1");
-        assert_eq!(
-            on_one_line("a\nb\tc\u{1b}"),
-            "a\\u{000a}b\\u{0009}c\\u{001b}"
-        );
-        assert_eq!(
-            on_one_line("\u{a0}\u{200b}\u{2029}"),
-            "\\u{00a0}\\u{200b}\\u{2029}"
-        );
     }
 
     #[test]

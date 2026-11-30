@@ -12,12 +12,12 @@ Style: Caption,Poppins SemiBold,72,&H00FFFFFF,&H00FFFFFF,&H00161616,&H00000000,0
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 Dialogue: 0,0:00:00.10,0:00:00.45,Caption,,0,0,0,,{\alpha&HFF&\t(0,50,\alpha&H00&)}A {\alpha&HFF&\t(100,150,\alpha&H00&)}small
-Dialogue: 0,0:00:00.45,0:00:01.10,Caption,,0,0,0,,{\alpha&HFF&\t(0,50,\alpha&H00&)}push {\alpha&HFF&\t(400,450,\alpha&H00&)}makes
-Dialogue: 0,0:00:01.10,0:00:01.50,Caption,,0,0,0,,{\alpha&HFF&\t(0,50,\alpha&H00&)}a {\alpha&HFF&\t(100,150,\alpha&H00&)}big
-Dialogue: 0,0:00:01.50,0:00:02.25,Caption,,0,0,0,,{\alpha&HFF&\t(0,50,\alpha&H00&)}lift.
+Dialogue: 0,0:00:00.45,0:00:01.10,Caption,,0,0,0,,{\alpha&HFF&\t(0,50,\alpha&H00&)}push {\alpha&HFF&\t(400,450,\alpha&H00&)}lifts
+Dialogue: 0,0:00:01.10,0:00:01.50,Caption,,0,0,0,,{\alpha&HFF&\t(0,50,\alpha&H00&)}a {\alpha&HFF&\t(100,150,\alpha&H00&)}heavy
+Dialogue: 0,0:00:01.50,0:00:02.25,Caption,,0,0,0,,{\alpha&HFF&\t(0,50,\alpha&H00&)}load.
 Dialogue: 0,0:00:02.40,0:00:03.00,Caption,,0,0,0,,{\alpha&HFF&\t(0,50,\alpha&H00&)}Oil {\alpha&HFF&\t(220,270,\alpha&H00&)}cannot
 Dialogue: 0,0:00:03.00,0:00:03.90,Caption,,0,0,0,,{\alpha&HFF&\t(0,50,\alpha&H00&)}be {\alpha&HFF&\t(120,170,\alpha&H00&)}squeezed,
-Dialogue: 0,0:00:03.90,0:00:04.12,Caption,,0,0,0,,{\alpha&HFF&\t(0,50,\alpha&H00&)}so {\alpha&HFF&\t(120,170,\alpha&H00&)}the
+Dialogue: 0,0:00:03.90,0:00:04.12,Caption,,0,0,0,,{\alpha&HFF&\t(0,50,\alpha&H00&)}and {\alpha&HFF&\t(120,170,\alpha&H00&)}the
 Dialogue: 0,0:00:04.12,0:00:05.02,Caption,,0,0,0,,{\alpha&HFF&\t(0,50,\alpha&H00&)}pressure {\alpha&HFF&\t(460,510,\alpha&H00&)}spreads
 Dialogue: 0,0:00:05.02,0:00:05.80,Caption,,0,0,0,,{\alpha&HFF&\t(0,50,\alpha&H00&)}evenly.
 Dialogue: 0,0:00:06.00,0:00:06.50,Caption,,0,0,0,,{\alpha&HFF&\t(0,50,\alpha&H00&)}A {\alpha&HFF&\t(80,130,\alpha&H00&)}piston

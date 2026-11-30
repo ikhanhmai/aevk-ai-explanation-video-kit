@@ -25,10 +25,13 @@ impl Severity {
 ///
 /// Nothing in this crate stops at the first problem: loading a timeline returns the diagnostics it
 /// can find in one pass, up to a thousand; a list that was cut there ends with [`TOO_MANY`].
+/// Warnings are listed up to a thousand as well; a list of warnings that was cut ends with
+/// [`TOO_MANY_WARNINGS`].
 ///
-/// As text ([`Display`](std::fmt::Display)) a diagnostic is one line. Control and invisible
-/// characters of a key named in the pointer are written as `\u{...}` there; the `pointer` field
-/// and [`Diagnostic::to_json`] hold the pointer exactly.
+/// As text ([`Display`](std::fmt::Display)) a diagnostic is one line. Control characters, line
+/// breaks and invisible characters of a key named in the pointer are written as `\u{...}` there;
+/// the `pointer` field and [`Diagnostic::to_json`] hold the pointer exactly. In `found`,
+/// `expected` and `hint` a value from the input is already written that way, in double quotes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Diagnostic {
     /// Stable identifier, for example `WS0109`. See [`CODES`].
@@ -101,7 +104,7 @@ impl fmt::Display for Diagnostic {
         let at = if self.pointer.is_empty() {
             "(document)".to_string()
         } else {
-            crate::json::on_one_line(&self.pointer)
+            crate::escape::on_one_line(&self.pointer)
         };
         let level = match self.severity {
             Severity::Error => "",
@@ -121,12 +124,13 @@ impl fmt::Display for Diagnostic {
 
 impl std::error::Error for Diagnostic {}
 
-/// The most problems one check lists. A file that is not a timeline at all can break a rule in
-/// every one of its values; listing them all would take a thousand times the memory of the file
+/// The most problems one check lists, and the most warnings one result carries. A file that is
+/// not a timeline at all can break a rule in every one of its values, and a long timeline can
+/// earn a warning for every word; listing them all would take many times the memory of the file
 /// and help nobody.
 pub(crate) const MAX_PROBLEMS: usize = 1000;
 
-/// Collects the diagnostics of one check, up to [`MAX_PROBLEMS`].
+/// Collects the diagnostics of one check, or the warnings of one result, up to [`MAX_PROBLEMS`].
 #[derive(Default)]
 pub(crate) struct Sink {
     list: Vec<Diagnostic>,
@@ -136,8 +140,14 @@ pub(crate) struct Sink {
 impl Sink {
     /// Adds a diagnostic, or notes that there was no room for it.
     pub fn push(&mut self, diagnostic: Diagnostic) {
+        self.push_with(|| diagnostic);
+    }
+
+    /// Adds the diagnostic that `make` builds. When there is no room for it, that is noted and
+    /// the diagnostic is not built at all.
+    pub fn push_with(&mut self, make: impl FnOnce() -> Diagnostic) {
         if self.list.len() < MAX_PROBLEMS {
-            self.list.push(diagnostic);
+            self.list.push(make());
         } else {
             self.overflowed = true;
         }
@@ -169,6 +179,55 @@ impl Sink {
         }
         self.list
     }
+
+    /// The warnings in the order they were found, closed by [`TOO_MANY_WARNINGS`] when some were
+    /// left out.
+    pub fn finish_warnings(mut self) -> Vec<Diagnostic> {
+        if self.overflowed {
+            self.list.push(
+                Diagnostic::warning(
+                    TOO_MANY_WARNINGS,
+                    "",
+                    format!("more than {MAX_PROBLEMS} warnings"),
+                    format!("at most {MAX_PROBLEMS}, the most that are listed"),
+                )
+                .with_hint("the output is complete; only the list of warnings was cut"),
+            );
+        }
+        self.list
+    }
+}
+
+/// Puts lists of warnings together under the limit of a single list: the first 1000 warnings in
+/// the order given, closed by one [`TOO_MANY_WARNINGS`] notice when any were left out, here or in
+/// a list that had been cut before.
+///
+/// [`Chunks::warnings`](crate::Chunks::warnings) and [`Export::warnings`](crate::Export) each hold
+/// at most 1000 warnings and such a notice; this makes one list of the two with the same limit.
+///
+/// ```
+/// use wordstamp::{chunk, diag, srt, ChunkOptions, Timeline};
+/// let timeline = Timeline::from_json(
+///     r#"{"format": "wordstamp/timeline/0.0", "sentences": [{"id": "s01",
+///         "words": [{"text": "Push", "start": 0.1, "end": 0.4},
+///                   {"text": "here.", "start": 0.4, "end": 0.9}]}]}"#,
+/// )
+/// .unwrap();
+/// let chunks = chunk(&timeline, &ChunkOptions::default());
+/// let captions = srt(&chunks);
+/// let warnings = diag::join_warnings(&[chunks.warnings(), &captions.warnings]);
+/// assert!(warnings.is_empty());
+/// ```
+pub fn join_warnings(lists: &[&[Diagnostic]]) -> Vec<Diagnostic> {
+    let mut sink = Sink::default();
+    for diagnostic in lists.iter().flat_map(|list| list.iter()) {
+        if diagnostic.code == TOO_MANY_WARNINGS {
+            sink.overflowed = true;
+        } else {
+            sink.push_with(|| diagnostic.clone());
+        }
+    }
+    sink.finish_warnings()
 }
 
 /// Not valid JSON, or not UTF-8.
@@ -183,6 +242,8 @@ pub const MISSING_KEY: &str = "WS0004";
 pub const WRONG_TYPE: &str = "WS0005";
 /// More problems than are listed: the check stopped after 1000.
 pub const TOO_MANY: &str = "WS0006";
+/// More warnings than are listed: the list stops after 1000.
+pub const TOO_MANY_WARNINGS: &str = "WS0007";
 /// `format` is not `"wordstamp/timeline/0.0"`.
 pub const FORMAT: &str = "WS0101";
 /// A sentence id is empty, longer than 64 characters or uses characters outside `A-Z a-z 0-9 _ . -`.
@@ -241,6 +302,11 @@ pub const CODES: &[(&str, Severity, &str)] = &[
         TOO_MANY,
         Severity::Error,
         "more problems than are listed: the check stopped after 1000",
+    ),
+    (
+        TOO_MANY_WARNINGS,
+        Severity::Warning,
+        "more warnings than are listed: the list stops after 1000",
     ),
     (
         FORMAT,
@@ -382,6 +448,96 @@ mod tests {
         // the number in the meaning of the code is the limit
         let (_, _, meaning) = CODES.iter().find(|(code, _, _)| *code == TOO_MANY).unwrap();
         assert!(meaning.ends_with(&format!("after {MAX_PROBLEMS}")));
+    }
+
+    #[test]
+    fn warnings_are_kept_up_to_a_thousand_and_the_rest_are_not_even_built() {
+        let fill = |n: usize| {
+            let mut sink = Sink::default();
+            let mut built = 0;
+            for i in 0..n {
+                sink.push_with(|| {
+                    built += 1;
+                    Diagnostic::warning(SHORT_CHUNK, format!("/{i}"), "a", "b")
+                });
+            }
+            (built, sink.finish_warnings())
+        };
+        let (built, list) = fill(MAX_PROBLEMS);
+        assert_eq!((built, list.len()), (MAX_PROBLEMS, MAX_PROBLEMS));
+        assert!(list.iter().all(|d| d.code == SHORT_CHUNK));
+
+        let (built, list) = fill(MAX_PROBLEMS + 1);
+        assert_eq!((built, list.len()), (MAX_PROBLEMS, MAX_PROBLEMS + 1));
+        let (built, list) = fill(300 * MAX_PROBLEMS);
+        assert_eq!((built, list.len()), (MAX_PROBLEMS, MAX_PROBLEMS + 1));
+        assert_eq!(list[MAX_PROBLEMS - 1].pointer, "/999");
+        let last = &list[MAX_PROBLEMS];
+        assert_eq!(last.severity, Severity::Warning);
+        assert_eq!(
+            last.to_string(),
+            "WS0007 warning (document): found more than 1000 warnings; expected at most 1000, \
+             the most that are listed (hint: the output is complete; only the list of warnings \
+             was cut)"
+        );
+        let (_, severity, meaning) = CODES
+            .iter()
+            .find(|(code, _, _)| *code == TOO_MANY_WARNINGS)
+            .unwrap();
+        assert_eq!(*severity, Severity::Warning);
+        assert!(meaning.ends_with(&format!("after {MAX_PROBLEMS}")));
+    }
+
+    #[test]
+    fn joined_lists_of_warnings_have_the_limit_of_one_list() {
+        let list = |n: usize, code: &'static str| -> Vec<Diagnostic> {
+            let mut sink = Sink::default();
+            for i in 0..n {
+                sink.push(Diagnostic::warning(code, format!("/{i}"), "a", "b"));
+            }
+            sink.finish_warnings()
+        };
+        let codes = |joined: &[Diagnostic]| -> (usize, usize, usize) {
+            let count = |code: &str| joined.iter().filter(|d| d.code == code).count();
+            (
+                count(SHORT_CHUNK),
+                count(CUE_MOVED),
+                count(TOO_MANY_WARNINGS),
+            )
+        };
+        assert!(join_warnings(&[]).is_empty());
+        assert!(join_warnings(&[&[], &[]]).is_empty());
+
+        // short lists are joined in the order given and nothing is added
+        let (a, b) = (list(2, SHORT_CHUNK), list(3, CUE_MOVED));
+        let joined = join_warnings(&[&a, &b]);
+        assert_eq!(codes(&joined), (2, 3, 0));
+        assert_eq!(joined[..2], a[..]);
+        assert_eq!(joined[2..], b[..]);
+
+        // exactly the limit together: all of them, no notice
+        let (a, b) = (list(600, SHORT_CHUNK), list(400, CUE_MOVED));
+        assert_eq!(codes(&join_warnings(&[&a, &b])), (600, 400, 0));
+
+        // two lists that fit on their own but not together: the first thousand, one notice
+        let (a, b) = (list(600, SHORT_CHUNK), list(600, CUE_MOVED));
+        let joined = join_warnings(&[&a, &b]);
+        assert_eq!(codes(&joined), (600, 400, 1));
+        assert_eq!(joined.last().unwrap().code, TOO_MANY_WARNINGS);
+
+        // lists that were cut before: their notices become one, at the end
+        let (a, b) = (list(5000, SHORT_CHUNK), list(5000, CUE_MOVED));
+        assert_eq!((a.len(), b.len()), (1001, 1001));
+        let joined = join_warnings(&[&a, &b]);
+        assert_eq!(codes(&joined), (1000, 0, 1));
+        assert_eq!(joined.last().unwrap().code, TOO_MANY_WARNINGS);
+
+        // the end of a cut list in front of a short list: the short one's warnings are kept
+        // while there is room, and the notice moves to the end
+        let (cut, short) = (list(5000, SHORT_CHUNK), list(3, CUE_MOVED));
+        let joined = join_warnings(&[&cut[990..], &short]);
+        assert_eq!(codes(&joined), (10, 3, 1));
+        assert_eq!(joined.last().unwrap().code, TOO_MANY_WARNINGS);
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! Caption chunks: the timeline cut into pieces of one or two words, the form used for short
 //! vertical video, where the second word of a chunk appears when it is spoken.
 
-use crate::diag::{self, Diagnostic};
+use crate::diag::{self, Diagnostic, Sink};
 use crate::json::{self, quote};
 use crate::text::{ends_clause, strip_trailing_punctuation};
 use crate::time::{duration_micros, json_seconds, micros_clamped, plain_seconds, seconds};
@@ -107,6 +107,10 @@ impl Chunks {
 
     /// What deserves a look: chunks shorter than the minimum display time, and single words wider
     /// than the width guard. Pointers refer to the timeline.
+    ///
+    /// The list holds the first 1000 warnings. When there are more it ends with one
+    /// [`TOO_MANY_WARNINGS`](crate::diag::TOO_MANY_WARNINGS) notice; the chunks are complete
+    /// either way.
     pub fn warnings(&self) -> &[Diagnostic] {
         &self.warnings
     }
@@ -240,37 +244,37 @@ pub fn chunk(timeline: &Timeline, options: &ChunkOptions) -> Chunks {
     }
 
     let mut chunks = Vec::with_capacity(groups.len());
-    let mut warnings = Vec::new();
+    let mut warnings = Sink::default();
     for (gi, &(at, len)) in groups.iter().enumerate() {
         let first = &flat[at];
         let last = &flat[at + len - 1];
-        let pointer = format!("/sentences/{}/words/{}", first.sentence, first.token);
+        let pointer = || format!("/sentences/{}/words/{}", first.sentence, first.token);
         if len == 1 && first.chars > options.max_chars {
-            warnings.push(
+            warnings.push_with(|| {
                 Diagnostic::warning(
                     diag::WIDE_WORD,
-                    format!("{pointer}/text"),
+                    format!("{}/text", pointer()),
                     format!("{} of {} characters", quote(&first.display), first.chars),
                     format!("at most {} characters, the width guard", options.max_chars),
                 )
                 .with_hint(
                     "it is a chunk of its own; check that it fits the frame, or raise the guard",
-                ),
-            );
+                )
+            });
         }
         let wanted = (last.end + hold).max(first.start + min_display);
         let next_start = groups.get(gi + 1).map(|&(next, _)| flat[next].start);
         let end = next_start.map_or(wanted, |next| wanted.min(next));
         let shown = end - first.start;
         if shown < min_display {
-            let text: Vec<&str> = flat[at..at + len]
-                .iter()
-                .map(|w| w.display.as_str())
-                .collect();
-            warnings.push(
+            warnings.push_with(|| {
+                let text: Vec<&str> = flat[at..at + len]
+                    .iter()
+                    .map(|w| w.display.as_str())
+                    .collect();
                 Diagnostic::warning(
                     diag::SHORT_CHUNK,
-                    pointer,
+                    pointer(),
                     format!(
                         "the chunk {} on screen for {} s",
                         quote(&text.join(" ")),
@@ -284,8 +288,8 @@ pub fn chunk(timeline: &Timeline, options: &ChunkOptions) -> Chunks {
                 .with_hint(format!(
                     "the next chunk starts at {} s and chunks never overlap",
                     plain_seconds(end)
-                )),
-            );
+                ))
+            });
         }
         chunks.push(Chunk {
             words: flat[at..at + len]
@@ -300,7 +304,10 @@ pub fn chunk(timeline: &Timeline, options: &ChunkOptions) -> Chunks {
             end: seconds(end),
         });
     }
-    Chunks { chunks, warnings }
+    Chunks {
+        chunks,
+        warnings: warnings.finish_warnings(),
+    }
 }
 
 /// What a caption shows for a word.

@@ -1,1 +1,1 @@
-WS0110 /sentences/0/words/5/text: found "big"; expected "huge", token 5 of the sentence text (hint: the words must be the text split at white space; time the sentence again after editing it)
+WS0110 /sentences/0/words/5/text: found "heavy"; expected "huge", token 5 of the sentence text (hint: the words must be the text split at white space; time the sentence again after editing it)

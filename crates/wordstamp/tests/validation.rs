@@ -223,6 +223,8 @@ fn every_timeline_rule_has_a_fixture() {
         // not a rule but the end of a list that was cut; a fixture for it would be a thousand
         // lines, so its file is made in `more_problems_than_are_listed`
         .filter(|code| *code != diag::TOO_MANY)
+        // the same for a list of warnings, which no timeline file is refused for
+        .filter(|code| *code != diag::TOO_MANY_WARNINGS)
         .collect();
     assert_eq!(rules.len(), 15);
     for rule in rules {
