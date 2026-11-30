@@ -8,4 +8,6 @@
 /crates/flatshade/stills/
 /crates/flatshade/frames/
 /crates/wordstamp/words.json
+/crates/wordstamp/c.json
+/crates/wordstamp/with-captions.json
 .*.mp4.*.tmp

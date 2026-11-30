@@ -86,9 +86,9 @@ version the workspace is compiled with.
 [CI](https://github.com/ikhanhmai/aevk-ai-explanation-video-kit/actions/workflows/ci.yml) runs
 the tests on Linux (x86-64 and ARM), macOS and Windows, with the ffmpeg each of those systems
 installs, and compares the frame hashes of the example scene across them; so far they have been
-identical on all four. Nobody has used the
-tools on those systems by hand yet, so treat everything outside Linux x86-64 with ffmpeg 6.1 as
-lightly tested at best, and look at the CI results before relying on it.
+identical on all four. Nobody has used the tools on those systems by hand yet, so treat everything
+outside Linux x86-64 with ffmpeg 6.1 as lightly tested at best, and look at the CI results before
+relying on it.
 
 ## Development
 
@@ -115,6 +115,7 @@ at your option.
 
 `flatshade`, and so the `aevk` binary, embeds the Poppins typeface, which is under the SIL Open
 Font License 1.1; see [crates/flatshade/fonts/OFL.txt](crates/flatshade/fonts/OFL.txt).
+`flatshade --licences` and `aevk --licences` print that licence.
 
 Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in
 this work by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without

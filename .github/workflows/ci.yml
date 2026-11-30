@@ -102,6 +102,9 @@ jobs:
       - run: cargo test --locked -p vidlint
         env:
           VIDLINT_REQUIRE_FFMPEG: 1
+      - run: cargo test --locked -p vidlint --no-default-features
+        env:
+          VIDLINT_REQUIRE_FFMPEG: 1
       - run: cargo test --locked -p aevk
         env:
           AEVK_REQUIRE_FFMPEG: 1
