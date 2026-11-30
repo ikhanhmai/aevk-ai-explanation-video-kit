@@ -1,0 +1,52 @@
+{
+  "format": "flatshade/0.0",
+  "meta": { "width": 200, "height": 300, "duration": 2.0, "fps": 30 },
+  "style": { "background": "#eaf2f8", "outline": { "color": "#111111", "px": 1.5 } },
+  "camera": { "fov": 30, "position": [0, 6, 40], "target": [0, 6, 0], "near": 1, "far": 200 },
+  "objects": [
+    { "id": "ground", "type": "prism", "z": [0, -6], "fill": "#737b86",
+      "profile": [[-10, -6], [10, -6], [10, 0], [-10, 0]] },
+    { "id": "tower", "type": "prism", "z": [0, -6], "fill": "#c9ced6", "sideFill": "#aab2bd",
+      "profile": [[-5, 0], [-2, 0], [-2, 8], [-5, 8]] },
+
+    { "id": "lost", "type": "prism", "z": [-1, -5], "fill": "#9c6b3c",
+      "profile": [[-4.5, 1], [-2.5, 1], [-2.5, 3], [-4.5, 3]] },
+
+    { "id": "good", "type": "arrow", "z": 0.2, "from": [0, 10], "to": [0, 5],
+      "width": 0.6, "headWidth": 1.6, "headLength": 1.4, "fill": "#5b21b6" },
+    { "id": "never_drawn", "type": "arrow", "z": 0.2, "from": [2.5, 10], "to": [2.5, 5], "grow": 0,
+      "width": 0.6, "headWidth": 1.6, "headLength": 1.4, "fill": "#5b21b6" },
+    { "id": "buried", "type": "arrow", "z": -3, "from": [-3.5, 11], "to": [-3.5, 1],
+      "width": 0.6, "headWidth": 1.6, "headLength": 1.4, "fill": "#5b21b6" },
+    { "id": "stray", "type": "arrow", "z": 0.2, "from": [4, 13], "to": [9, 13],
+      "width": 0.6, "headWidth": 1.6, "headLength": 1.4, "fill": "#5b21b6" },
+
+    { "id": "on_captions", "type": "label", "text": "Term", "pos": [0.5, 0.85],
+      "font": { "family": "Poppins", "weight": 800, "size": 16 },
+      "fill": "#ffffff", "stroke": "#0b132b", "strokePx": 1.5 },
+    { "id": "at_the_edge", "type": "label", "text": "Hi", "pos": [0.055, 0.08],
+      "font": { "family": "Poppins", "weight": 800, "size": 16 },
+      "fill": "#ffffff", "stroke": "#0b132b", "strokePx": 1.5 },
+    { "id": "unpopped", "type": "label", "text": "Never", "pos": [0.3, 0.3], "scale": 0,
+      "font": { "family": "Poppins", "weight": 800, "size": 16 },
+      "fill": "#ffffff", "stroke": "#0b132b", "strokePx": 1.5 },
+    { "id": "tag", "type": "label", "text": "Tag", "pos": [0.5, 0.42],
+      "font": { "family": "Poppins", "weight": 800, "size": 16 },
+      "fill": "#ffffff", "stroke": "#0b132b", "strokePx": 1.5 },
+    { "id": "twin_a", "type": "label", "text": "Twin", "pos": [0.6, 0.08],
+      "font": { "family": "Poppins", "weight": 800, "size": 16 },
+      "fill": "#ffffff", "stroke": "#0b132b", "strokePx": 1.5 },
+    { "id": "twin_b", "type": "label", "text": "Twin", "pos": [0.7, 0.1],
+      "font": { "family": "Poppins", "weight": 800, "size": 16 },
+      "fill": "#ffffff", "stroke": "#0b132b", "strokePx": 1.5 }
+  ],
+  "captions": {
+    "style": {
+      "font": { "family": "Poppins", "weight": 600, "size": 16 },
+      "fill": "#ffffff", "stroke": "#161616", "strokePx": 1.5, "y": 0.86
+    },
+    "chunks": [
+      { "words": [{ "text": "planted", "start": 0.0 }, { "text": "faults", "start": 0.4 }], "end": 1.99 }
+    ]
+  }
+}

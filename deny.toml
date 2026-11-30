@@ -1,0 +1,36 @@
+# Dependency gate for cargo-deny: licences, advisories, bans and sources.
+[graph]
+all-features = true
+
+[licenses]
+# Everything this workspace links must be under one of these.
+# The list holds only licences that occur in the dependency tree today; a new one is a decision.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "Zlib",
+    "Unicode-3.0",
+]
+confidence-threshold = 0.9
+
+[[licenses.exceptions]]
+# The two bundled Poppins fonts in crates/flatshade/fonts are under the SIL Open Font License 1.1.
+crate = "flatshade"
+allow = ["OFL-1.1"]
+
+[advisories]
+unmaintained = "all"
+ignore = [
+    { id = "RUSTSEC-2026-0206", reason = "rustybuzz shapes the text; moving to a maintained shaper changes glyph positions and so every frame hash, and is planned as one deliberate step" },
+    { id = "RUSTSEC-2026-0192", reason = "ttf-parser comes with rustybuzz and goes with it" },
+]
+
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

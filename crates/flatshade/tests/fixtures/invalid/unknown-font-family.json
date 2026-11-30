@@ -1,0 +1,219 @@
+{
+  "format": "flatshade/0.0",
+  "meta": {
+    "width": 96,
+    "height": 128,
+    "duration": 2.0,
+    "fps": 30
+  },
+  "style": {
+    "background": "#eaf2f8",
+    "outline": {
+      "color": "#111111",
+      "px": 1.5
+    }
+  },
+  "camera": {
+    "fov": 30,
+    "position": [
+      0,
+      3,
+      30
+    ],
+    "target": [
+      0,
+      3,
+      0
+    ],
+    "near": 1,
+    "far": 200
+  },
+  "objects": [
+    {
+      "id": "ground",
+      "type": "prism",
+      "z": [
+        0,
+        -8
+      ],
+      "fill": "#737b86",
+      "profile": [
+        [
+          -12,
+          -4
+        ],
+        [
+          12,
+          -4
+        ],
+        [
+          12,
+          0
+        ],
+        [
+          -12,
+          0
+        ]
+      ]
+    },
+    {
+      "id": "block",
+      "type": "prism",
+      "z": [
+        0,
+        -4
+      ],
+      "fill": "#c9ced6",
+      "sideFill": "#aab2bd",
+      "profile": [
+        [
+          -4,
+          0
+        ],
+        [
+          0,
+          0
+        ],
+        [
+          0,
+          4
+        ],
+        [
+          -4,
+          4
+        ]
+      ]
+    },
+    {
+      "id": "push",
+      "type": "arrow",
+      "z": 0.2,
+      "from": [
+        3,
+        6
+      ],
+      "to": [
+        3,
+        1
+      ],
+      "width": 0.8,
+      "headWidth": 2.0,
+      "headLength": 1.6,
+      "fill": "#5b21b6"
+    },
+    {
+      "id": "term",
+      "type": "label",
+      "text": "Ab",
+      "pos": [
+        0.5,
+        0.15
+      ],
+      "font": {
+        "family": "Helvetica",
+        "weight": 800,
+        "size": 14
+      },
+      "fill": "#ffffff",
+      "stroke": "#0b132b",
+      "strokePx": 1.5
+    }
+  ],
+  "timeline": [
+    {
+      "do": "grow-arrow",
+      "target": "push",
+      "at": 0.2,
+      "dur": 0.4
+    },
+    {
+      "do": "morph-profile",
+      "target": "block",
+      "to": [
+        [
+          -4,
+          0
+        ],
+        [
+          0,
+          0
+        ],
+        [
+          0,
+          6
+        ],
+        [
+          -4,
+          6
+        ]
+      ],
+      "at": 0.5,
+      "dur": 0.5
+    },
+    {
+      "do": "tween",
+      "target": "block",
+      "prop": "fill",
+      "to": "#2ec4b6",
+      "at": 0.5,
+      "dur": 0.5,
+      "ease": "linear"
+    },
+    {
+      "do": "pop-label",
+      "target": "term",
+      "at": 1.0,
+      "dur": 0.3
+    },
+    {
+      "do": "camera-move",
+      "to": {
+        "position": [
+          4,
+          4,
+          28
+        ]
+      },
+      "at": 1.0,
+      "dur": 0.8,
+      "ease": "inOutQuad"
+    }
+  ],
+  "captions": {
+    "style": {
+      "font": {
+        "family": "Poppins",
+        "weight": 600,
+        "size": 12
+      },
+      "fill": "#ffffff",
+      "stroke": "#161616",
+      "strokePx": 1,
+      "y": 0.88
+    },
+    "chunks": [
+      {
+        "words": [
+          {
+            "text": "small",
+            "start": 0.1
+          },
+          {
+            "text": "push",
+            "start": 0.5
+          }
+        ],
+        "end": 0.95
+      },
+      {
+        "words": [
+          {
+            "text": "lift",
+            "start": 1.0
+          }
+        ],
+        "end": 1.9
+      }
+    ]
+  }
+}

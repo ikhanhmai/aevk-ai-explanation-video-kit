@@ -1,0 +1,43 @@
+[package]
+name = "flatshade"
+description = "Declarative JSON scenes to deterministic flat-shaded cutaway animation frames on the CPU, with layout checks"
+readme = "README.md"
+keywords = ["renderer", "animation", "explainer", "rasterizer", "deterministic"]
+categories = ["rendering", "multimedia::images", "command-line-utilities"]
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+# The code is MIT OR Apache-2.0; the two bundled Poppins fonts (fonts/) are OFL-1.1.
+license = "(MIT OR Apache-2.0) AND OFL-1.1"
+repository.workspace = true
+authors.workspace = true
+include = ["/src", "/fonts", "/scenes", "/tests", "/README.md", "/LICENSE-MIT", "/LICENSE-APACHE"]
+
+[lints]
+workspace = true
+
+[features]
+default = ["cli", "text", "bundled-fonts"]
+# The `flatshade` command: PNG output, frame hashes, worker threads.
+cli = ["dep:png", "dep:sha2", "text", "bundled-fonts"]
+# Labels and captions. Without it a scene that contains text is rejected at load.
+text = ["dep:tiny-skia", "dep:rustybuzz"]
+# Embeds Poppins SemiBold and ExtraBold (SIL Open Font License 1.1, see fonts/OFL.txt).
+bundled-fonts = []
+
+[[bin]]
+name = "flatshade"
+path = "src/main.rs"
+required-features = ["cli"]
+
+[dependencies]
+serde = { version = "1", default-features = false, features = ["std"] }
+serde_json = "1"
+libm = "0.2"
+tiny-skia = { version = "0.12", default-features = false, features = ["no-std-float"], optional = true }
+rustybuzz = { version = "0.20", default-features = false, optional = true }
+png = { version = "0.18", optional = true }
+sha2 = { version = "0.10", optional = true }
+
+[dev-dependencies]
+sha2 = "0.10"

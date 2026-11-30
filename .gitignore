@@ -1,0 +1,11 @@
+/target/
+*.mp4
+*.wav
+.DS_Store
+
+# Written by the README examples and by an interrupted `aevk demo`.
+/still.png
+/crates/flatshade/stills/
+/crates/flatshade/frames/
+/crates/wordstamp/words.json
+.*.mp4.*.tmp
