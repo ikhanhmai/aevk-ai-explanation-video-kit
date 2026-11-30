@@ -368,7 +368,8 @@ pub(crate) fn run_capture(
 
 /// Turns a tool's error output into message lines that are the same on
 /// every run: the `[name @ 0x55d0c0ffee]` prefixes carry a memory address
-/// and are removed, as is the input URL.
+/// and are removed, as is the input URL. On Windows the address is printed
+/// without `0x`, as `[name @ 000001abebc2d140]`.
 pub(crate) fn clean_lines(stderr: &str, url: &OsStr) -> Vec<String> {
     let url = url.to_string_lossy();
     stderr
@@ -377,7 +378,10 @@ pub(crate) fn clean_lines(stderr: &str, url: &OsStr) -> Vec<String> {
             let mut line = line.trim();
             if line.starts_with('[') {
                 if let Some(end) = line.find("] ") {
-                    if line[..end].contains(" @ 0x") {
+                    if line[..end]
+                        .rsplit_once(" @ ")
+                        .is_some_and(|(_, address)| is_address(address))
+                    {
                         line = line[end + 2..].trim();
                     }
                 }
@@ -390,6 +394,13 @@ pub(crate) fn clean_lines(stderr: &str, url: &OsStr) -> Vec<String> {
             (!line.is_empty()).then_some(line)
         })
         .collect()
+}
+
+/// Whether `text` is a memory address as a C library prints one: hexadecimal
+/// digits, with or without `0x` in front.
+fn is_address(text: &str) -> bool {
+    let digits = text.strip_prefix("0x").unwrap_or(text);
+    !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 #[cfg(test)]
@@ -415,6 +426,8 @@ mod tests {
         let stderr = "[mov,mp4,m4a,3gp,3g2,mj2 @ 0x55d0c0ffee] moov atom not found\n\
                       file:a b.mp4: Invalid data found when processing input\n\n\
                       [h264 @ 0x7f00] error while decoding MB 3 4\n\
+                      [h264 @ 000001abebc2d140] Reference 3 >= 2\n\
+                      [mail @ home] not an address\n\
                       [not a prefix] kept as is\n";
         assert_eq!(
             clean_lines(stderr, &url),
@@ -422,6 +435,8 @@ mod tests {
                 "moov atom not found",
                 "Invalid data found when processing input",
                 "error while decoding MB 3 4",
+                "Reference 3 >= 2",
+                "[mail @ home] not an address",
                 "[not a prefix] kept as is"
             ]
         );
