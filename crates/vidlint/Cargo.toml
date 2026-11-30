@@ -1,0 +1,23 @@
+[package]
+name = "vidlint"
+description = "Lint for rendered video files: black and frozen frames, loudness, timing and container checks, with exit codes for CI"
+readme = "README.md"
+keywords = ["video", "lint", "ffmpeg", "loudness", "qa"]
+categories = ["command-line-utilities", "multimedia::video", "multimedia::audio"]
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+include = ["/src", "/tests", "/README.md", "/LICENSE-MIT", "/LICENSE-APACHE"]
+
+[lints]
+workspace = true
+
+[dependencies]
+ebur128 = "0.1.11"
+lexopt = "0.3.2"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+toml = { version = "1.2.3", default-features = false, features = ["std", "parse", "serde"] }

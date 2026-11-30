@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/flatshade", "crates/wordstamp"]
+members = ["crates/flatshade", "crates/wordstamp", "crates/vidlint"]
 
 [workspace.package]
 version = "0.0.1"
@@ -13,10 +13,13 @@ authors = ["ikhanhmai"]
 [workspace.lints.rust]
 unsafe_code = "forbid"
 
-# Tests render frames; unoptimised, that dominates the test time.
+# Tests render frames and meter loudness; unoptimised, both dominate the test time.
 # Debug assertions and overflow checks stay on.
 [profile.dev.package.flatshade]
 opt-level = 2
+
+[profile.dev.package.ebur128]
+opt-level = 3
 
 [profile.release]
 opt-level = 3
