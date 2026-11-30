@@ -2,6 +2,8 @@
 
 use std::fmt;
 
+use flatshade::FrameRate;
+
 /// A frame rate as an exact fraction in lowest terms, from 1 to 240 frames a second.
 ///
 /// `30000/1001` stays what it is and is never rounded to `29.97`. Neither part of the fraction is
@@ -84,12 +86,14 @@ impl Fps {
         f64::from(self.num) / f64::from(self.den)
     }
 
-    /// The time frame `index` shows, in seconds: `index * den / num`.
+    /// The rate for the renderer: the same two numbers as a [`flatshade::FrameRate`], which
+    /// says how many frames a scene has at this rate and which time each of them shows.
     ///
-    /// This is the expression the `flatshade` command uses, so that the same frame index gives the
-    /// same pixels here and there.
-    pub fn time_of(self, index: usize) -> f64 {
-        index as f64 * f64::from(self.den) / f64::from(self.num)
+    /// The frame times come from the renderer in this way and from nowhere else, so that the
+    /// same frame index gives the same pixels here and in the `flatshade` command.
+    pub fn frame_rate(self) -> FrameRate {
+        FrameRate::new(f64::from(self.num), f64::from(self.den))
+            .expect("a rate from 1 to 240 with parts of at most 1001000 is one the renderer takes")
     }
 
     /// The rate as `num/den`, the form ffmpeg and vidlint read: `30/1`, `30000/1001`.
@@ -181,13 +185,26 @@ mod tests {
     }
 
     #[test]
-    fn frame_times_use_the_same_expression_as_the_renderer_command() {
-        let fps = Fps::new(30, 1).unwrap();
+    fn every_rate_is_one_the_renderer_takes_with_the_same_two_numbers() {
+        let thirty = Fps::new(30, 1).unwrap().frame_rate();
+        assert_eq!(thirty.fps(), 30.0);
         for index in [0usize, 1, 7, 179] {
-            assert_eq!(fps.time_of(index), index as f64 * 1.0 / 30.0);
+            assert_eq!(thirty.time_of(index), index as f64 * 1.0 / 30.0);
         }
         let ntsc = Fps::new(30000, 1001).unwrap();
-        assert_eq!(ntsc.time_of(30), 30.0 * 1001.0 / 30000.0);
+        assert_eq!(ntsc.frame_rate().time_of(30), 30.0 * 1001.0 / 30000.0);
+        assert_eq!(ntsc.frame_rate().fps(), ntsc.as_f64());
         assert!((ntsc.as_f64() - 29.97002997).abs() < 1e-8);
+        // the corners of what `Fps` accepts
+        for (num, den) in [
+            (1, 1),
+            (240, 1),
+            (Fps::MAX_TERM, 4171),
+            (Fps::MAX_TERM, Fps::MAX_TERM - 1),
+            (999, 998),
+        ] {
+            let fps = Fps::new(num, den).expect("an accepted rate");
+            assert_eq!(fps.frame_rate().fps(), fps.as_f64(), "{num}/{den}");
+        }
     }
 }

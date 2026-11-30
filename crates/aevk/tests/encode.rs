@@ -5,7 +5,7 @@ mod common;
 use std::path::Path;
 use std::time::Duration;
 
-use aevk::encode::{Encoder, VideoSpec};
+use aevk::encode::{check_target, Encoder, VideoSpec};
 use aevk::{Error, Fps};
 use common::*;
 
@@ -362,7 +362,7 @@ fn a_write_that_never_returns_is_given_up_at_the_time_limit() {
 
 /// A stand-in encoder that writes its process id to `pid_file`, never reads its input and would
 /// run for ten minutes. Closing its input does not stop it; only a kill does.
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn encoder_that_only_a_kill_stops(dir: &Path, pid_file: &Path) -> std::path::PathBuf {
     script(
         dir,
@@ -375,7 +375,7 @@ fn encoder_that_only_a_kill_stops(dir: &Path, pid_file: &Path) -> std::path::Pat
 }
 
 /// The process id the stand-in wrote down, once it has.
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn process_id_in(pid_file: &Path) -> u32 {
     for _ in 0..1000 {
         if let Some(pid) = std::fs::read_to_string(pid_file)
@@ -466,4 +466,265 @@ fn an_encoder_that_never_exits_is_stopped_when_finishing() {
         "{error}"
     );
     assert!(listing(&dir).is_empty(), "{:?}", listing(&dir));
+}
+
+/// Encodes two small frames to `target` and gives the file its name.
+#[cfg(unix)]
+fn encode_two_frames(ffmpeg: &Path, target: &Path) {
+    let spec = spec(2);
+    let mut encoder = Encoder::start(ffmpeg, &spec, target, LIMIT).unwrap();
+    encoder.write_frame(frame(&spec, [10, 20, 30])).unwrap();
+    encoder.write_frame(frame(&spec, [40, 50, 60])).unwrap();
+    encoder.finish().unwrap().commit().unwrap();
+}
+
+#[test]
+fn a_target_that_cannot_be_written_is_found_without_ffmpeg_and_leaves_nothing() {
+    let dir = scratch("encode-check-target");
+    // a good target: the question is answered and nothing is left behind
+    check_target(&dir.join("clip.mp4")).unwrap();
+    assert!(listing(&dir).is_empty(), "{:?}", listing(&dir));
+    // a file that is there is not touched by the question
+    std::fs::write(dir.join("old.mp4"), "the file from last time").unwrap();
+    check_target(&dir.join("old.mp4")).unwrap();
+    assert_eq!(listing(&dir), ["old.mp4"]);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("old.mp4")).unwrap(),
+        "the file from last time"
+    );
+
+    let missing = dir.join("not-there").join("clip.mp4");
+    let error = check_target(&missing).unwrap_err();
+    assert_eq!((error.exit_code(), error.kind()), (2, Some("output")));
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "cannot write {}: the directory {} does not exist",
+            missing.display(),
+            dir.join("not-there").display()
+        )
+    );
+
+    // a directory at the target
+    std::fs::create_dir(dir.join("folder.mp4")).unwrap();
+    let error = check_target(&dir.join("folder.mp4")).unwrap_err();
+    assert_eq!(error.kind(), Some("output"));
+    assert!(
+        error.to_string().ends_with("folder.mp4: it is a directory"),
+        "{error}"
+    );
+
+    // a file where a directory is needed
+    let under_a_file = dir.join("old.mp4").join("clip.mp4");
+    let error = check_target(&under_a_file).unwrap_err();
+    assert_eq!(error.kind(), Some("output"));
+    assert!(
+        error.to_string().ends_with("old.mp4 is not a directory"),
+        "{error}"
+    );
+    assert_eq!(listing(&dir), ["folder.mp4", "old.mp4"]);
+
+    // the same answers from the encoder itself, before any program is started
+    let error = Encoder::start(Path::new("/no/such/dir/ffmpeg"), &spec(1), &missing, LIMIT)
+        .err()
+        .expect("the encoder must not start");
+    assert!(error.to_string().ends_with("does not exist"), "{error}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_device_or_a_pipe_at_the_target_is_refused_and_left_as_it_is() {
+    use std::os::unix::fs::FileTypeExt;
+    let dir = scratch("encode-special");
+    let refused = "it is not a regular file but a device, a pipe or the like, and the video can only take the place of a file";
+    // a named pipe
+    let pipe = dir.join("pipe.mp4");
+    let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+    if made.is_ok_and(|status| status.success()) {
+        let error = check_target(&pipe).unwrap_err();
+        assert_eq!((error.exit_code(), error.kind()), (2, Some("output")));
+        assert_eq!(
+            error.to_string(),
+            format!("cannot write {}: {refused}", pipe.display())
+        );
+        let still = std::fs::symlink_metadata(&pipe).unwrap().file_type();
+        assert!(still.is_fifo(), "the pipe was replaced");
+    }
+    // a device, reached through a link whose name ends in .mp4
+    if Path::new("/dev/null").exists() {
+        let link = dir.join("null.mp4");
+        std::os::unix::fs::symlink("/dev/null", &link).unwrap();
+        let error = check_target(&link).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!("cannot write {}: {refused}", link.display())
+        );
+        assert!(std::fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert!(std::fs::metadata("/dev/null")
+            .unwrap()
+            .file_type()
+            .is_char_device());
+    }
+    // a link to a directory
+    std::fs::create_dir(dir.join("folder")).unwrap();
+    std::os::unix::fs::symlink("folder", dir.join("folder.mp4")).unwrap();
+    let error = check_target(&dir.join("folder.mp4")).unwrap_err();
+    assert!(error.to_string().ends_with("it is a directory"), "{error}");
+    assert!(listing(&dir.join("folder")).is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_to_a_name_that_ends_like_a_directory_is_refused_and_nothing_is_made() {
+    use std::os::unix::fs::symlink;
+    // A link to a directory that is not there. A temporary file could be made beside that name,
+    // but no file can be renamed onto `videos/`, so the answer has to come before the encode.
+    let dir = scratch("encode-link-to-a-directory-name");
+    for (link, leads_to) in [("slash.mp4", "videos/"), ("dot.mp4", "videos/.")] {
+        symlink(leads_to, dir.join(link)).unwrap();
+        let error = check_target(&dir.join(link)).unwrap_err();
+        assert_eq!((error.exit_code(), error.kind()), (2, Some("output")));
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "cannot write {}: the symbolic link there leads to {}, a name that ends like a directory; a file name is needed",
+                dir.join(link).display(),
+                dir.join(leads_to).display()
+            )
+        );
+    }
+    // neither the directory nor a temporary file beside its name was made
+    assert_eq!(listing(&dir), ["dot.mp4", "slash.mp4"]);
+    // the encoder gives the same answer, before it starts a program
+    let error = Encoder::start(
+        Path::new("/no/such/dir/ffmpeg"),
+        &spec(1),
+        &dir.join("slash.mp4"),
+        LIMIT,
+    )
+    .err()
+    .expect("the encoder must not start");
+    assert_eq!(error.kind(), Some("output"));
+    assert!(
+        error
+            .to_string()
+            .contains("a name that ends like a directory"),
+        "{error}"
+    );
+    assert_eq!(listing(&dir), ["dot.mp4", "slash.mp4"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symbolic_link_at_the_target_is_followed_and_stays() {
+    use std::os::unix::fs::symlink;
+    let name = "a_symbolic_link_at_the_target_is_followed_and_stays";
+    let Some(tools) = tools_or_skip(name) else {
+        return;
+    };
+    let dir = scratch("encode-link");
+    let (links, files) = (dir.join("links"), dir.join("files"));
+    std::fs::create_dir_all(&links).unwrap();
+    std::fs::create_dir_all(&files).unwrap();
+    let is_link = |path: &Path| {
+        std::fs::symlink_metadata(path)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    };
+
+    // a relative link to a file in another directory: that file is replaced
+    std::fs::write(files.join("real.mp4"), "old").unwrap();
+    let link = links.join("clip.mp4");
+    symlink("../files/real.mp4", &link).unwrap();
+    let spec = spec(2);
+    let mut encoder = Encoder::start(&tools.ffmpeg.path, &spec, &link, LIMIT).unwrap();
+    // while it is written, the temporary file is beside the file the link names
+    let beside = encoder.temporary_path().parent().unwrap();
+    assert_eq!(
+        std::fs::canonicalize(beside).unwrap(),
+        std::fs::canonicalize(&files).unwrap()
+    );
+    assert_eq!(
+        listing(&files).len(),
+        2,
+        "the old file and the temporary one"
+    );
+    assert_eq!(listing(&links), ["clip.mp4"]);
+    encoder.write_frame(frame(&spec, [10, 20, 30])).unwrap();
+    encoder.write_frame(frame(&spec, [40, 50, 60])).unwrap();
+    encoder.finish().unwrap().commit().unwrap();
+    assert!(is_link(&link), "the link was replaced by a file");
+    assert_eq!(
+        std::fs::read_link(&link).unwrap(),
+        Path::new("../files/real.mp4")
+    );
+    assert!(!is_link(&files.join("real.mp4")));
+    assert!(std::fs::metadata(files.join("real.mp4")).unwrap().len() > 500);
+    assert_eq!(listing(&links), ["clip.mp4"]);
+    assert_eq!(listing(&files), ["real.mp4"]);
+
+    // a link to a link, and a link to a file that is not there yet
+    symlink("clip.mp4", links.join("second.mp4")).unwrap();
+    symlink("../files/new.mp4", links.join("dangling.mp4")).unwrap();
+    std::fs::write(files.join("real.mp4"), "old again").unwrap();
+    encode_two_frames(&tools.ffmpeg.path, &links.join("second.mp4"));
+    encode_two_frames(&tools.ffmpeg.path, &links.join("dangling.mp4"));
+    for name in ["clip.mp4", "second.mp4", "dangling.mp4"] {
+        assert!(is_link(&links.join(name)), "{name}");
+    }
+    assert_eq!(listing(&files), ["new.mp4", "real.mp4"]);
+    for name in ["new.mp4", "real.mp4"] {
+        assert!(
+            std::fs::metadata(files.join(name)).unwrap().len() > 500,
+            "{name}"
+        );
+    }
+
+    // a link that leads back to itself is an error, not an endless walk
+    symlink("round.mp4", links.join("round.mp4")).unwrap();
+    let error = check_target(&links.join("round.mp4")).unwrap_err();
+    assert_eq!(error.kind(), Some("output"));
+    assert!(
+        error
+            .to_string()
+            .ends_with("too many levels of symbolic links"),
+        "{error}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_replaced_file_keeps_its_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(tools) = tools_or_skip("a_replaced_file_keeps_its_permissions") else {
+        return;
+    };
+    let dir = scratch("encode-permissions");
+    let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    let private = dir.join("private.mp4");
+    std::fs::write(&private, "old").unwrap();
+    std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o600)).unwrap();
+    encode_two_frames(&tools.ffmpeg.path, &private);
+    assert!(std::fs::metadata(&private).unwrap().len() > 500);
+    assert_eq!(mode(&private), 0o600, "{:o}", mode(&private));
+
+    let shared = dir.join("shared.mp4");
+    std::fs::write(&shared, "old").unwrap();
+    std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o664)).unwrap();
+    encode_two_frames(&tools.ffmpeg.path, &shared);
+    assert_eq!(mode(&shared), 0o664, "{:o}", mode(&shared));
+
+    // A file that is read-only is replaced as well, and the new one is read-only: the video
+    // takes its place by a rename, which asks the directory and not the file.
+    let fixed = dir.join("fixed.mp4");
+    std::fs::write(&fixed, "old").unwrap();
+    std::fs::set_permissions(&fixed, std::fs::Permissions::from_mode(0o444)).unwrap();
+    encode_two_frames(&tools.ffmpeg.path, &fixed);
+    assert!(std::fs::metadata(&fixed).unwrap().len() > 500);
+    assert_eq!(mode(&fixed), 0o444, "{:o}", mode(&fixed));
+    assert_eq!(listing(&dir), ["fixed.mp4", "private.mp4", "shared.mp4"]);
 }

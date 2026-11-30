@@ -663,15 +663,7 @@ impl Renderer {
                 ei as u16 + 1,
             ) {
                 let e = &mut frame.entities[ei];
-                e.bbox = Some(match e.bbox {
-                    Some(b) => [
-                        b[0].min(tb[0]),
-                        b[1].min(tb[1]),
-                        b[2].max(tb[2]),
-                        b[3].max(tb[3]),
-                    ],
-                    None => tb,
-                });
+                e.bbox = Some(union(e.bbox, tb));
                 e.drawn = true;
             }
         }
@@ -726,6 +718,37 @@ fn caption_slots(
         .collect()
 }
 
+#[cfg(feature = "text")]
+fn union(a: Option<[f64; 4]>, b: [f64; 4]) -> [f64; 4] {
+    match a {
+        Some(a) => [
+            a[0].min(b[0]),
+            a[1].min(b[1]),
+            a[2].max(b[2]),
+            a[3].max(b[3]),
+        ],
+        None => b,
+    }
+}
+
+/// The box that encloses every word of a chunk drawn at `scale`, glyphs and outline.
+#[cfg(feature = "text")]
+fn chunk_ink(
+    chunk: &crate::scene::Chunk,
+    st: &crate::text::TextStyle,
+    w: usize,
+    cy: f64,
+    scale: f64,
+) -> Option<[f64; 4]> {
+    let mut ink: Option<[f64; 4]> = None;
+    for (i, (cx, _)) in caption_slots(chunk, st, w).into_iter().enumerate() {
+        if let Some(b) = crate::text::ink_box(&chunk.words[i].text, cx, cy, scale, st) {
+            ink = Some(union(ink, b));
+        }
+    }
+    ink
+}
+
 /// The box that encloses every caption chunk when fully shown, for a frame of the given size.
 #[cfg(feature = "text")]
 pub(crate) fn caption_area(scene: &Scene, w: usize, h: usize) -> Option<[f64; 4]> {
@@ -735,18 +758,8 @@ pub(crate) fn caption_area(scene: &Scene, w: usize, h: usize) -> Option<[f64; 4]
     let cy = caps.style.y * h as f64;
     let mut area: Option<[f64; 4]> = None;
     for chunk in &caps.chunks {
-        for (i, (cx, _)) in caption_slots(chunk, &st, w).into_iter().enumerate() {
-            if let Some(b) = crate::text::ink_box(&chunk.words[i].text, cx, cy, 1.0, &st) {
-                area = Some(match area {
-                    Some(a) => [
-                        a[0].min(b[0]),
-                        a[1].min(b[1]),
-                        a[2].max(b[2]),
-                        a[3].max(b[3]),
-                    ],
-                    None => b,
-                });
-            }
+        if let Some(b) = chunk_ink(chunk, &st, w, cy, 1.0) {
+            area = Some(union(area, b));
         }
     }
     area
@@ -756,6 +769,57 @@ pub(crate) fn caption_area(scene: &Scene, w: usize, h: usize) -> Option<[f64; 4]
 #[cfg(not(feature = "text"))]
 pub(crate) fn caption_area(_scene: &Scene, _w: usize, _h: usize) -> Option<[f64; 4]> {
     None
+}
+
+/// One caption chunk as the layout check measures it.
+#[cfg_attr(not(feature = "text"), allow(dead_code))]
+pub(crate) struct ChunkBox {
+    /// The chunk's words, joined by spaces.
+    pub text: String,
+    /// When the first word appears, in seconds.
+    pub start: f64,
+    /// When the chunk goes away, in seconds; never after the end of the scene.
+    pub end: f64,
+    /// The box that encloses all words at full size and, when words pop in larger than that, at
+    /// the size they start at. `None` when the chunk draws nothing.
+    pub ink: Option<[f64; 4]>,
+}
+
+/// Every caption chunk of the scene with the room it takes in a frame of the given size. The
+/// room a chunk takes does not depend on time, so it is measured without rendering.
+#[cfg(feature = "text")]
+pub(crate) fn caption_boxes(scene: &Scene, w: usize, h: usize) -> Vec<ChunkBox> {
+    let Some(caps) = scene.captions.as_ref() else {
+        return Vec::new();
+    };
+    let px = h as f64 / scene.meta.height as f64;
+    let st = caption_style(&caps.style, px);
+    let cy = caps.style.y * h as f64;
+    let pop_from = caps.style.pop.map_or(1.0, |p| p.from);
+    caps.chunks
+        .iter()
+        .map(|chunk| {
+            let mut ink = chunk_ink(chunk, &st, w, cy, 1.0);
+            if pop_from > 1.0 {
+                if let Some(b) = chunk_ink(chunk, &st, w, cy, pop_from) {
+                    ink = Some(union(ink, b));
+                }
+            }
+            let words: Vec<&str> = chunk.words.iter().map(|wd| wd.text.as_str()).collect();
+            ChunkBox {
+                text: words.join(" "),
+                start: chunk.words[0].start,
+                end: chunk.end.min(scene.meta.duration),
+                ink,
+            }
+        })
+        .collect()
+}
+
+/// Without text support there are no captions to measure.
+#[cfg(not(feature = "text"))]
+pub(crate) fn caption_boxes(_scene: &Scene, _w: usize, _h: usize) -> Vec<ChunkBox> {
+    Vec::new()
 }
 
 /// Renders one frame.

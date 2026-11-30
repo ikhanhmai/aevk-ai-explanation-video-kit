@@ -1,10 +1,9 @@
 //! The doctor: a table of checks that says whether this machine can render the demo.
 //!
-//! It runs `ffmpeg` and `ffprobe` to ask what they are, writes one small file to the temporary
-//! directory and removes it again, and loads what is built into the binary. It downloads nothing
-//! and changes nothing.
+//! It runs `ffmpeg` and `ffprobe` to ask what they are, creates one empty file in the directory
+//! the demo would write to and removes it again, and loads what is built into the binary. It
+//! downloads nothing and changes nothing.
 
-use std::io::Write;
 use std::path::Path;
 use std::time::Duration;
 
@@ -12,8 +11,9 @@ use flatshade::{render_frame, FontSet, RenderOptions, Scene};
 use serde_json::{json, Value};
 
 use crate::demo;
-use crate::encode::{AUDIO_ENCODER, VIDEO_ENCODER};
+use crate::encode::{self, AUDIO_ENCODER, VIDEO_ENCODER};
 use crate::env::{self, EnvVars, Tool, ToolChoice, ToolKind};
+use crate::escape::{on_one_line, shown};
 
 /// How one check ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,7 +65,8 @@ pub struct Check {
     pub kind: Kind,
     /// How it ended.
     pub status: Status,
-    /// What was found, in one line.
+    /// What was found, in one line. A path or a version in it has control characters, line
+    /// breaks and invisible characters written as `\u{...}`.
     pub detail: String,
     /// What to do about a failure, in one line.
     pub fix: Option<String>,
@@ -134,8 +135,8 @@ fn tool_check(kind: ToolKind, choice: &ToolChoice, vars: &EnvVars, limit: Durati
                 Kind::Environment,
                 format!(
                     "{} at {} (from {})",
-                    tool.version,
-                    tool.path.display(),
+                    on_one_line(&tool.version),
+                    shown(&tool.path),
                     tool.source.describe(kind)
                 ),
             )
@@ -169,7 +170,7 @@ fn encoder_checks(ffmpeg: Option<&Tool>, limit: Duration) -> [Check; 2] {
                     id,
                     title,
                     Kind::Environment,
-                    format!("{} has no {encoder} encoder", ffmpeg.path.display()),
+                    format!("{} has no {encoder} encoder", shown(&ffmpeg.path)),
                     env::fix_for_encoder(encoder),
                 )
             }
@@ -186,51 +187,38 @@ fn encoder_checks(ffmpeg: Option<&Tool>, limit: Duration) -> [Check; 2] {
     }
 }
 
-/// Writes a small file into `dir`, reads it back and removes it.
-fn temp_check(dir: &Path) -> Check {
-    let (id, title) = ("temp-dir", "temporary files");
-    let fix = format!(
-        "set the {} variable to a directory you can write to",
-        if cfg!(windows) { "TEMP" } else { "TMPDIR" }
-    );
-    if dir.as_os_str().is_empty() {
-        // an empty path would mean the working directory
-        return Check::fail(
-            id,
-            title,
-            Kind::Environment,
-            "the directory for temporary files is not set".to_string(),
-            fix,
-        );
+/// How the table names a directory: an empty path and `.` are the directory aevk was started in.
+fn place_name(dir: &Path) -> String {
+    if dir.as_os_str().is_empty() || dir == Path::new(".") {
+        "the current directory".to_string()
+    } else {
+        shown(dir)
     }
-    let path = dir.join(format!("aevk-doctor-{}.tmp", std::process::id()));
-    // a leftover of an earlier run with the same process id
-    let _ = std::fs::remove_file(&path);
-    let written = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&path)
-        .and_then(|mut file| file.write_all(b"aevk"))
-        .and_then(|()| std::fs::read(&path));
-    let _ = std::fs::remove_file(&path);
-    let problem = match written {
-        Ok(bytes) if bytes == b"aevk" => None,
-        Ok(_) => Some("a file written there reads back differently".to_string()),
-        Err(e) => Some(e.to_string()),
-    };
-    match problem {
-        None => Check::ok(
+}
+
+/// Finds out whether `aevk demo` could write its file into `dir`, in the way the demo itself
+/// finds out before it starts: the temporary file for `demo.mp4` is created there and removed
+/// again.
+fn output_check(dir: &Path) -> Check {
+    let (id, title) = ("output-dir", "output directory");
+    let place = place_name(dir);
+    match encode::check_target(&dir.join(demo::DEFAULT_OUT)) {
+        Ok(()) => Check::ok(
             id,
             title,
             Kind::Environment,
-            format!("{} is writable", dir.display()),
+            format!(
+                "{place} can be written to; aevk demo writes {} there",
+                demo::DEFAULT_OUT
+            ),
         ),
-        Some(reason) => Check::fail(
+        Err(error) => Check::fail(
             id,
             title,
             Kind::Environment,
-            format!("cannot write to {}: {reason}", dir.display()),
-            fix,
+            error.message().to_string(),
+            "run aevk in a directory you can write to, or give `aevk demo` another place with --out <FILE>"
+                .to_string(),
         ),
     }
 }
@@ -302,20 +290,22 @@ fn demo_scene_check() -> Check {
     match demo::prepare_bundled() {
         Ok(prepared) => {
             let scene = &prepared.scene;
+            // the facts as `aevk demo` prints them, and what the captions were made from
+            let facts = demo::scene_facts(
+                scene.width(),
+                scene.height(),
+                scene.duration(),
+                &scene.fps(),
+                scene.frame_count(),
+                scene.object_ids().len(),
+            );
             Check::ok(
                 id,
                 title,
                 Kind::Bundled,
                 format!(
-                    "valid: {}x{}, {} s, {} fps, {} frames, {} objects, {} caption words in {} chunks",
-                    scene.width(),
-                    scene.height(),
-                    scene.duration(),
-                    scene.fps(),
-                    scene.frame_count(),
-                    scene.object_ids().len(),
-                    prepared.words,
-                    prepared.chunks
+                    "{facts}, {} caption words in {} chunks",
+                    prepared.words, prepared.chunks
                 ),
             )
         }
@@ -344,7 +334,7 @@ pub fn run(choice: &ToolChoice, vars: &EnvVars, limit: Duration) -> Report {
             ffprobe,
             h264,
             aac,
-            temp_check(&vars.temp_dir),
+            output_check(&vars.work_dir),
             fonts_check(),
             demo_scene_check(),
         ],
@@ -539,29 +529,117 @@ mod tests {
             scene.detail,
             "valid: 1080x1920, 6 s, 30 fps, 180 frames, 11 objects, 12 caption words in 6 chunks"
         );
+        // the scene facts are the ones `aevk demo` prints, in the same order
+        let step = demo::Event::Scene {
+            width: 1080,
+            height: 1920,
+            fps: crate::Fps::new(30, 1).unwrap(),
+            frames: 180,
+            seconds: 6.0,
+            objects: 11,
+        };
+        let line = step.text();
+        let facts = line.strip_prefix("scene").unwrap().trim();
+        assert!(scene.detail.starts_with(&format!("{facts}, ")), "{line}");
+    }
+
+    /// A fresh directory for one test.
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("aevk-doctor-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
     }
 
     #[test]
-    fn a_directory_that_is_not_there_fails_the_temporary_file_check() {
-        let missing = temp_check(Path::new("/no/such/dir/for/aevk"));
+    fn the_output_check_is_about_the_directory_the_demo_writes_to() {
+        let dir = scratch("output");
+        let passed = output_check(&dir);
+        assert_eq!(
+            (passed.id, passed.title, passed.status),
+            ("output-dir", "output directory", Status::Ok)
+        );
+        assert_eq!(
+            passed.detail,
+            format!(
+                "{} can be written to; aevk demo writes demo.mp4 there",
+                dir.display()
+            )
+        );
+        // the file that was created to find out is gone again
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+
+        let missing = output_check(&dir.join("not-there"));
         assert_eq!(missing.status, Status::Fail);
-        assert!(missing
-            .detail
-            .starts_with("cannot write to /no/such/dir/for/aevk: "));
+        assert_eq!(missing.kind, Kind::Environment);
+        assert!(
+            missing.detail.starts_with("cannot write ")
+                && missing.detail.ends_with("not-there does not exist"),
+            "{}",
+            missing.detail
+        );
         assert!(missing
             .fix
             .unwrap()
             .contains("a directory you can write to"));
-        let unset = temp_check(Path::new(""));
-        assert_eq!(unset.status, Status::Fail);
-        assert_eq!(unset.detail, "the directory for temporary files is not set");
+
+        // what would stop the demo stops the check: something at demo.mp4 that is not a file
+        std::fs::create_dir(dir.join("demo.mp4")).unwrap();
+        let blocked = output_check(&dir);
+        assert_eq!(blocked.status, Status::Fail);
+        assert!(
+            blocked.detail.ends_with("demo.mp4: it is a directory"),
+            "{}",
+            blocked.detail
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_current_directory_is_called_that() {
+        // an empty path and `.` both mean the directory aevk was started in
+        assert_eq!(place_name(Path::new("")), "the current directory");
+        assert_eq!(place_name(Path::new(".")), "the current directory");
+        assert_eq!(place_name(Path::new("out")), "out");
+        assert_eq!(place_name(Path::new("a\nb")), "a\\u{000a}b");
+    }
+
+    #[test]
+    fn the_directory_for_temporary_files_plays_no_part() {
+        // The demo writes beside its target and nowhere else, so a temporary directory that is
+        // missing must not fail a check. Nothing in the report is about it.
+        let dir = scratch("no-temp");
+        let vars = EnvVars {
+            work_dir: dir.clone(),
+            ..EnvVars::default()
+        };
+        let found = run(&ToolChoice::default(), &vars, Duration::from_secs(5));
+        let ids: Vec<&str> = found.checks.iter().map(|c| c.id).collect();
+        assert_eq!(
+            ids,
+            [
+                "ffmpeg",
+                "ffprobe",
+                "encoder-h264",
+                "encoder-aac",
+                "output-dir",
+                "fonts",
+                "demo-scene"
+            ]
+        );
+        assert!(
+            !found.to_text().contains("temporary"),
+            "{}",
+            found.to_text()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn without_ffmpeg_the_encoder_checks_are_skipped() {
-        // no PATH, and a directory for temporary files that does not exist
+        // no PATH, and an output directory that does not exist
         let vars = EnvVars {
-            temp_dir: "/no/such/dir/for/aevk".into(),
+            work_dir: "/no/such/dir/for/aevk".into(),
             ..EnvVars::default()
         };
         let found = run(&ToolChoice::default(), &vars, Duration::from_secs(5));
@@ -571,7 +649,11 @@ mod tests {
         assert_eq!(by_id("ffprobe").status, Status::Fail);
         assert_eq!(by_id("encoder-h264").status, Status::Skipped);
         assert_eq!(by_id("encoder-aac").status, Status::Skipped);
-        assert_eq!(by_id("temp-dir").status, Status::Fail);
+        assert_eq!(by_id("output-dir").status, Status::Fail);
+        assert_eq!(
+            by_id("output-dir").detail,
+            "cannot write /no/such/dir/for/aevk/demo.mp4: the directory /no/such/dir/for/aevk does not exist"
+        );
         assert_eq!(by_id("fonts").status, Status::Ok);
         assert_eq!(by_id("demo-scene").status, Status::Ok);
         assert_eq!(found.exit_code(), 2);
@@ -579,12 +661,12 @@ mod tests {
 
         let text = found.to_text();
         assert!(
-            text.contains("  ffmpeg           FAIL     ffmpeg is not on PATH\n"),
+            text.contains("  ffmpeg            FAIL     ffmpeg is not on PATH\n"),
             "{text}"
         );
         assert!(text.contains("fix: install ffmpeg"), "{text}");
         assert!(
-            text.contains("  H.264 encoder    skipped  needs ffmpeg\n"),
+            text.contains("  H.264 encoder     skipped  needs ffmpeg\n"),
             "{text}"
         );
         assert!(

@@ -9,12 +9,14 @@
 //! They are built from a small module per concern, which later stages will reuse:
 //!
 //! - [`mod@env`] finds `ffmpeg` and `ffprobe` and asks what they can do;
-//! - [`render`] renders the frames of a scene on several threads, in order;
 //! - [`encode`] pipes raw frames into `ffmpeg` and guards the output file.
 //!
-//! Rendering is done by the `flatshade` crate, captions come from `wordstamp`, and the finished
-//! file is checked by `vidlint`. Nothing in this crate keeps global state: the process
-//! environment is read once into [`env::EnvVars`] and passed down.
+//! The rest is done by the three sibling crates, and aevk keeps no copy of what they do. The
+//! `flatshade` crate has the example scene, checks its layout and renders the frames in order on
+//! several threads ([`flatshade::render_in_order`]); `wordstamp` validates the word timeline and
+//! writes the caption chunks; `vidlint` checks the finished file, and its `tools` module finds
+//! and runs `ffmpeg` and `ffprobe` for aevk as it does for the lint. Nothing in this crate keeps
+//! global state: the process environment is read once into [`env::EnvVars`] and passed down.
 //!
 //! ```no_run
 //! use aevk::{demo, env::EnvVars};
@@ -36,9 +38,9 @@ pub mod doctor;
 pub mod encode;
 pub mod env;
 mod error;
+mod escape;
 mod fps;
 mod process;
-pub mod render;
 
 pub use error::Error;
 pub use fps::Fps;

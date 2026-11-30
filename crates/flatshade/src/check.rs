@@ -4,9 +4,33 @@
 //! at which entity owns which pixels. It knows nothing about meaning: see the README for what it
 //! does not catch.
 
-use crate::render::{caption_area, EntityKind, Frame, RenderOptions, Renderer};
+use crate::render::{caption_area, caption_boxes, EntityKind, Frame, RenderOptions, Renderer};
 use crate::scene::Scene;
 use std::collections::BTreeMap;
+use std::fmt;
+
+/// A time in seconds without floating-point noise such as 0.30000000000000004: at most four
+/// decimals, and no trailing zeros.
+pub(crate) fn seconds(t: f64) -> String {
+    let s = format!("{t:.4}");
+    let s = s.trim_end_matches('0').trim_end_matches('.');
+    if s.is_empty() {
+        "0".to_string()
+    } else {
+        s.to_string()
+    }
+}
+
+/// A measured value for a report: rounded to six decimals, so that 1.9000000000000001 is
+/// written as 1.9.
+pub(crate) fn round6(x: f64) -> f64 {
+    let r = (x * 1e6).round() / 1e6;
+    if r.is_finite() {
+        r + 0.0
+    } else {
+        x
+    }
+}
 
 /// How serious a finding is. Only errors make the check fail.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -117,7 +141,19 @@ impl Default for CheckOptions {
     }
 }
 
-/// One reported fault: a rule broken by an entity over a run of consecutive samples.
+/// One reported fault: a rule broken by an entity over a run of consecutive samples, or by one
+/// caption chunk.
+///
+/// A caption chunk that does not fit the frame or its margin is measured, not sampled: its
+/// finding has the entity `"captions"`, a [`pointer`](Finding::pointer) to the chunk, and the time
+/// the chunk is on screen.
+///
+/// `Display` gives the line the `flatshade check` command prints for the finding, without a line
+/// break at the end:
+///
+/// ```text
+/// error   FS0502 hidden          buried: 73% hidden (259 of 969 px visible) (0 s to 1.9 s, 20 samples)
+/// ```
 #[derive(Clone, Debug, PartialEq)]
 pub struct Finding {
     /// The rule that was broken.
@@ -126,18 +162,25 @@ pub struct Finding {
     pub entity: String,
     /// For overlaps, the other party: an entity id, or `"caption area"`.
     pub other: Option<String>,
-    /// Time of the first sample of the run, in seconds.
+    /// For a caption chunk, the JSON pointer to it in the scene, such as `/captions/chunks/3`.
+    /// `None` for every other finding.
+    pub pointer: Option<String>,
+    /// Time of the first sample of the run, in seconds. For a caption chunk: when its first word
+    /// appears.
     pub from: f64,
-    /// Time of the last sample of the run, in seconds.
+    /// Time of the last sample of the run, in seconds. For a caption chunk: when it goes away, or
+    /// the end of the scene if that comes first.
     pub to: f64,
-    /// Number of consecutive samples in the run.
+    /// Number of consecutive samples in the run. For a caption chunk: the number of samples that
+    /// fall into its time on screen, which can be 0.
     pub samples: usize,
     /// The worst measurement of the run, in words.
     pub detail: String,
 }
 
 impl Finding {
-    /// The finding as a JSON object.
+    /// The finding as a JSON object with the keys `code`, `rule`, `severity`, `entity`, `other`,
+    /// `pointer`, `from`, `to`, `samples` and `detail`. Times are rounded to six decimals.
     pub fn to_json(&self) -> serde_json::Value {
         serde_json::json!({
             "code": self.rule.code(),
@@ -145,11 +188,37 @@ impl Finding {
             "severity": self.rule.severity().name(),
             "entity": self.entity,
             "other": self.other,
-            "from": self.from,
-            "to": self.to,
+            "pointer": self.pointer,
+            "from": round6(self.from),
+            "to": round6(self.to),
             "samples": self.samples,
             "detail": self.detail,
         })
+    }
+}
+
+impl fmt::Display for Finding {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{:<7} {} {:<15} {}",
+            self.rule.severity().name(),
+            self.rule.code(),
+            self.rule.name(),
+            self.entity
+        )?;
+        if let Some(other) = &self.other {
+            write!(f, " x {other}")?;
+        }
+        write!(
+            f,
+            ": {} ({} s to {} s, {} sample{})",
+            self.detail,
+            seconds(self.from),
+            seconds(self.to),
+            self.samples,
+            if self.samples == 1 { "" } else { "s" }
+        )
     }
 }
 
@@ -201,24 +270,27 @@ impl CheckReport {
         self.findings.len() - self.errors()
     }
 
-    /// The report as a JSON object.
+    /// The report as a JSON object with the keys `ok`, `errors`, `warnings`, `samples`, `step`,
+    /// `margin`, `persist`, `size`, `findings` (see [`Finding::to_json`]) and `entities` (each with
+    /// `id`, `kind`, `samples_drawn`, `samples_visible` and `max_pixels`). Measured values are
+    /// rounded to six decimals.
     pub fn to_json(&self) -> serde_json::Value {
         serde_json::json!({
             "ok": self.errors() == 0,
             "errors": self.errors(),
             "warnings": self.warnings(),
             "samples": self.samples,
-            "step": self.step,
-            "margin": self.margin,
+            "step": round6(self.step),
+            "margin": round6(self.margin),
             "persist": self.persist,
             "size": [self.size.0, self.size.1],
             "findings": self.findings.iter().map(Finding::to_json).collect::<Vec<_>>(),
             "entities": self.entities.iter().map(|e| serde_json::json!({
                 "id": e.id,
                 "kind": e.kind.name(),
-                "samplesDrawn": e.samples_drawn,
-                "samplesVisible": e.samples_visible,
-                "maxPixels": e.max_pixels,
+                "samples_drawn": e.samples_drawn,
+                "samples_visible": e.samples_visible,
+                "max_pixels": e.max_pixels,
             })).collect::<Vec<_>>(),
         })
     }
@@ -254,6 +326,34 @@ fn overlap(a: [f64; 4], b: [f64; 4]) -> Option<(f64, f64)> {
     let ox = a[2].min(b[2]) - a[0].max(b[0]);
     let oy = a[3].min(b[3]) - a[1].max(b[1]);
     (ox > 0.0 && oy > 0.0).then_some((ox, oy))
+}
+
+/// How a box breaks the frame rules: beyond the frame edge, or else inside the margin. The number
+/// says by how many pixels.
+fn frame_fault(bb: [f64; 4], wf: f64, hf: f64, margin: f64) -> Option<(Rule, f64, String)> {
+    let beyond = (-bb[0]).max(-bb[1]).max(bb[2] - wf).max(bb[3] - hf);
+    let into_margin = (margin - bb[0])
+        .max(margin - bb[1])
+        .max(bb[2] - (wf - margin))
+        .max(bb[3] - (hf - margin));
+    if beyond > 0.0 {
+        Some((
+            Rule::OffFrame,
+            beyond,
+            format!("reaches {} px beyond the frame edge", px(beyond)),
+        ))
+    } else if into_margin > 0.0 {
+        Some((
+            Rule::Margin,
+            into_margin,
+            format!(
+                "reaches {} px into the {margin:.0} px margin",
+                px(into_margin)
+            ),
+        ))
+    } else {
+        None
+    }
 }
 
 /// The faults visible in one rendered sample.
@@ -356,28 +456,16 @@ fn faults_in(
                 }
             }
         }
-        if e.kind == EntityKind::Scenery {
-            continue; // scenery may bleed past the frame
+        // Scenery may bleed past the frame. Captions are measured chunk by chunk in `check`,
+        // whether or not a chunk is on screen at a sampled time.
+        if matches!(e.kind, EntityKind::Scenery | EntityKind::Captions) {
+            continue;
         }
-        let beyond = (-bb[0]).max(-bb[1]).max(bb[2] - wf).max(bb[3] - hf);
-        let into_margin = (margin - bb[0])
-            .max(margin - bb[1])
-            .max(bb[2] - (wf - margin))
-            .max(bb[3] - (hf - margin));
-        if beyond > 0.0 {
+        if let Some((rule, badness, detail)) = frame_fault(bb, wf, hf, margin) {
             out.push(Fault {
-                key: (Rule::OffFrame, ei, NO_OTHER),
-                badness: beyond,
-                detail: format!("reaches {} px beyond the frame edge", px(beyond)),
-            });
-        } else if into_margin > 0.0 {
-            out.push(Fault {
-                key: (Rule::Margin, ei, NO_OTHER),
-                badness: into_margin,
-                detail: format!(
-                    "reaches {} px into the {margin:.0} px margin",
-                    px(into_margin)
-                ),
+                key: (rule, ei, NO_OTHER),
+                badness,
+                detail,
             });
         }
         if e.kind != EntityKind::Label {
@@ -410,7 +498,11 @@ fn faults_in(
 ///
 /// At every sampled time the scene is rendered with one sample per pixel and its entity-id buffer
 /// is examined. A fault is reported only when it lasts [`CheckOptions::persist`] consecutive
-/// samples; an entity that never owns a pixel is always reported. The report is deterministic.
+/// samples; an entity that never owns a pixel is always reported.
+///
+/// Captions are not left to the sweep: every caption chunk is measured once, at full size, and
+/// one that reaches beyond the frame or into its margin is reported however briefly it is shown.
+/// The report is deterministic.
 pub fn check(scene: &Scene, opts: &CheckOptions) -> CheckReport {
     let duration = scene.duration();
     // keep the sweep finite whatever the caller passes
@@ -516,6 +608,7 @@ pub fn check(scene: &Scene, opts: &CheckOptions) -> CheckReport {
                 rule: Rule::NeverVisible,
                 entity: e.id.clone(),
                 other: None,
+                pointer: None,
                 from: 0.0,
                 to: time_of(samples - 1),
                 samples,
@@ -536,10 +629,41 @@ pub fn check(scene: &Scene, opts: &CheckOptions) -> CheckReport {
                 CAPTION_AREA => Some("caption area".to_string()),
                 i => name(i),
             },
+            pointer: None,
             from: time_of(run.first),
             to: time_of(run.first + run.len - 1),
             samples: run.len,
             detail: run.detail,
+        });
+    }
+    // The index of the first sample at or after a time; `samples` when there is none.
+    let first_sample_from = |t: f64| -> usize {
+        let mut i = ((t / step).floor().max(0.0) as usize).min(samples);
+        while i > 0 && time_of(i - 1) >= t {
+            i -= 1;
+        }
+        while i < samples && time_of(i) < t {
+            i += 1;
+        }
+        i
+    };
+    for (ci, chunk) in caption_boxes(scene, w, h).iter().enumerate() {
+        let Some((rule, _, detail)) = chunk
+            .ink
+            .and_then(|bb| frame_fault(bb, w as f64, h as f64, margin))
+        else {
+            continue;
+        };
+        let pointer = format!("/captions/chunks/{ci}");
+        findings.push(Finding {
+            rule,
+            entity: "captions".to_string(),
+            other: None,
+            from: chunk.start,
+            to: chunk.end,
+            samples: first_sample_from(chunk.end).saturating_sub(first_sample_from(chunk.start)),
+            detail: format!("{} at {pointer} {detail}", crate::json::quote(&chunk.text)),
+            pointer: Some(pointer),
         });
     }
     findings.sort_by(|x, y| {

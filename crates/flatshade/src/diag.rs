@@ -1,5 +1,6 @@
 //! Diagnostics: what strict loading reports when a scene is not acceptable.
 
+use crate::escape::on_one_line;
 use std::fmt;
 
 /// One problem found while loading a scene.
@@ -20,30 +21,40 @@ pub struct Diagnostic {
     pub hint: Option<String>,
 }
 
+/// One line: `CODE pointer: found ...; expected ... (hint: ...)`.
+///
+/// A key or a value of the file may hold anything, so every control character, line break and
+/// invisible character is written as `\u{...}`: the line stays one line.
 impl fmt::Display for Diagnostic {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let at = if self.pointer.is_empty() {
-            "(document)"
+            "(document)".to_string()
         } else {
-            &self.pointer
+            on_one_line(&self.pointer)
         };
         write!(
             f,
             "{} {}: found {}; expected {}",
-            self.code, at, self.found, self.expected
+            self.code,
+            at,
+            on_one_line(&self.found),
+            on_one_line(&self.expected)
         )?;
         if let Some(h) = &self.hint {
-            write!(f, " (hint: {h})")?;
+            write!(f, " (hint: {})", on_one_line(h))?;
         }
         Ok(())
     }
 }
 
 impl Diagnostic {
-    /// The diagnostic as a JSON object with the keys `code`, `pointer`, `found`, `expected` and `hint`.
+    /// The diagnostic as a JSON object with the keys `code`, `severity`, `pointer`, `found`,
+    /// `expected` and `hint`. Every loading diagnostic is an error, so `severity` is always
+    /// `"error"`; `hint` is `null` when there is none.
     pub fn to_json(&self) -> serde_json::Value {
         serde_json::json!({
             "code": self.code,
+            "severity": "error",
             "pointer": self.pointer,
             "found": self.found,
             "expected": self.expected,
@@ -106,7 +117,8 @@ pub const UNKNOWN_FONT: &str = "FS0301";
 pub const MISSING_GLYPH: &str = "FS0302";
 /// The scene contains text but the library was built without the `text` feature.
 pub const NO_TEXT_SUPPORT: &str = "FS0303";
-/// Caption words or chunks are empty, out of order or overlapping.
+/// Caption words or chunks are empty, out of order or overlapping, or a chunk starts at or
+/// after the scene's last frame.
 pub const CAPTION_TIMING: &str = "FS0304";
 /// More faces than one frame can address.
 pub const TOO_MANY_FACES: &str = "FS0401";
@@ -181,7 +193,7 @@ pub const CODES: &[(&str, &str)] = &[
     ),
     (
         CAPTION_TIMING,
-        "caption words or chunks are empty, out of order or overlapping",
+        "caption words or chunks are empty, out of order or overlapping, or a chunk starts too late",
     ),
     (
         TOO_MANY_FACES,

@@ -3,6 +3,15 @@
 use std::fmt;
 use std::sync::Arc;
 
+/// The licence of the fonts [`FontSet::bundled`] embeds: the Poppins copyright notice and the SIL
+/// Open Font License 1.1, as in the crate's `fonts/OFL.txt`.
+///
+/// A program built with the `bundled-fonts` feature carries the two fonts in its binary. The
+/// licence asks that its text travels with every copy of the fonts, so such a program should be
+/// able to print this text; the `flatshade` command does with `--licences`.
+#[cfg(feature = "bundled-fonts")]
+pub const BUNDLED_FONT_LICENCE: &str = include_str!("../fonts/OFL.txt");
+
 /// One loaded font file.
 pub(crate) struct FontFace {
     pub family: String,
@@ -83,7 +92,7 @@ impl FontSet {
     /// The fonts shipped with the crate: Poppins at weights 600 (SemiBold) and 800 (ExtraBold).
     ///
     /// Poppins is distributed under the SIL Open Font License 1.1; the licence text is in
-    /// `fonts/OFL.txt`.
+    /// `fonts/OFL.txt` and in [`BUNDLED_FONT_LICENCE`].
     #[cfg(feature = "bundled-fonts")]
     pub fn bundled() -> FontSet {
         let faces = [

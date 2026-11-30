@@ -6,6 +6,14 @@
 //! name beside the target; the file only gets its real name through [`Encoded::commit`]. If
 //! anything goes wrong on the way, `ffmpeg` is killed and the temporary file is removed. The whole
 //! encode has a time limit, and no step of it waits without one.
+//!
+//! The target is treated much as a shell redirection would treat it. A symbolic link is followed:
+//! the file it names is replaced and the link stays. A file that is replaced passes its
+//! permissions on to the new one. Two things differ. The new file takes the place of the old one
+//! by a rename, so a file that is read-only is replaced all the same where its directory can be
+//! written to. And a directory, a device or a named pipe at the target is refused, because a
+//! video cannot be renamed onto it. [`check_target`] finds out before any work is done whether
+//! the target can be replaced.
 
 use std::ffi::OsString;
 use std::io::Write;
@@ -16,6 +24,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::error::Error;
+use crate::escape::shown;
 use crate::fps::Fps;
 use crate::process::{self, deadline_after, POLL, STDERR_GRACE, STDERR_LIMIT};
 
@@ -215,7 +224,11 @@ pub(crate) fn ends_like_a_directory(path: &Path) -> bool {
 #[derive(Debug)]
 struct TempOutput {
     tmp: PathBuf,
+    /// The file that will be replaced: the target as it was named, or the file a symbolic link
+    /// there leads to.
     target: PathBuf,
+    /// The target as it was named, on one line, for messages.
+    named: String,
     moved: bool,
 }
 
@@ -233,22 +246,64 @@ fn temp_path(target: &Path, attempt: u32) -> Option<PathBuf> {
     Some(target.with_file_name(tmp))
 }
 
+/// Where a name leads through symbolic links: the path of the file to replace. A link to a file
+/// that does not exist yet leads to that missing file. A name that is not a link is returned as
+/// it is.
+fn through_links(path: &Path) -> std::io::Result<PathBuf> {
+    let mut current = path.to_path_buf();
+    for _ in 0..32 {
+        let is_link = std::fs::symlink_metadata(&current)
+            .map(|meta| meta.file_type().is_symlink())
+            .unwrap_or(false);
+        if !is_link {
+            return Ok(current);
+        }
+        let named = std::fs::read_link(&current)?;
+        // a relative link is relative to the directory the link is in
+        current = match current.parent() {
+            Some(directory) => directory.join(named),
+            None => named,
+        };
+    }
+    Err(std::io::Error::other("too many levels of symbolic links"))
+}
+
 impl TempOutput {
-    /// Creates the empty temporary file. This is also the test that the directory can be written.
+    /// Creates the empty temporary file. This is also the test that the target can be replaced
+    /// and that its directory can be written.
     fn create(target: &Path) -> Result<TempOutput, Error> {
-        let cannot =
-            |reason: String| Error::Output(format!("cannot write {}: {reason}", target.display()));
-        if target.is_dir() {
-            return Err(cannot("it is a directory".to_string()));
+        let named = shown(target);
+        let cannot = |reason: String| Error::Output(format!("cannot write {named}: {reason}"));
+        // what the name leads to now, through any symbolic links
+        if let Ok(meta) = std::fs::metadata(target) {
+            if meta.is_dir() {
+                return Err(cannot("it is a directory".to_string()));
+            }
+            if !meta.is_file() {
+                // a device or a named pipe: renaming a file onto it would destroy it
+                return Err(cannot(
+                    "it is not a regular file but a device, a pipe or the like, and the video can only take the place of a file"
+                        .to_string(),
+                ));
+            }
         }
         if ends_like_a_directory(target) {
             return Err(cannot(
                 "the name ends like a directory; a file name is needed".to_string(),
             ));
         }
+        let target = through_links(target).map_err(|e| cannot(e.to_string()))?;
+        if ends_like_a_directory(&target) {
+            // a link to `videos/` where there is no such directory: the temporary file could be
+            // created beside that name, and the finished video could not be renamed onto it
+            return Err(cannot(format!(
+                "the symbolic link there leads to {}, a name that ends like a directory; a file name is needed",
+                shown(&target)
+            )));
+        }
         let mut last = String::from("no temporary name is free");
         for attempt in 0..16 {
-            let Some(tmp) = temp_path(target, attempt) else {
+            let Some(tmp) = temp_path(&target, attempt) else {
                 return Err(cannot("it is not a file name".to_string()));
             };
             let created = std::fs::OpenOptions::new()
@@ -259,26 +314,34 @@ impl TempOutput {
                 Ok(_) => {
                     return Ok(TempOutput {
                         tmp,
-                        target: target.to_path_buf(),
+                        target,
+                        named,
                         moved: false,
                     })
                 }
                 // a leftover of an earlier run that had the same process id: try the next name
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                    last = format!("{} is in the way", tmp.display());
+                    last = format!("{} is in the way", shown(&tmp));
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    let dir = match target.parent() {
-                        Some(dir) if !dir.as_os_str().is_empty() => dir,
-                        _ => Path::new("."),
-                    };
                     // "Not found" for a new file means that its directory is missing. A
                     // directory that is there and still answers so does not take files.
-                    return Err(cannot(if dir.is_dir() {
-                        format!("no file can be created in the directory {}", dir.display())
-                    } else {
-                        format!("the directory {} does not exist", dir.display())
+                    return Err(cannot(match target.parent() {
+                        Some(dir) if !dir.as_os_str().is_empty() => {
+                            if dir.is_dir() {
+                                format!("no file can be created in the directory {}", shown(dir))
+                            } else if dir.exists() {
+                                format!("{} is not a directory", shown(dir))
+                            } else {
+                                format!("the directory {} does not exist", shown(dir))
+                            }
+                        }
+                        _ => "no file can be created in the current directory".to_string(),
                     }));
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotADirectory => {
+                    let dir = target.parent().unwrap_or(Path::new("."));
+                    return Err(cannot(format!("{} is not a directory", shown(dir))));
                 }
                 Err(e) => {
                     return Err(cannot(format!(
@@ -290,14 +353,19 @@ impl TempOutput {
         Err(cannot(last))
     }
 
-    /// Renames the temporary file to its target, replacing a file that is there.
+    /// Renames the temporary file to its target, replacing a file that is there. The new file
+    /// takes over the permissions of the one it replaces.
     fn commit(mut self) -> Result<(), Error> {
-        std::fs::rename(&self.tmp, &self.target).map_err(|e| {
-            Error::Output(format!(
-                "cannot move the finished file to {}: {e}",
-                self.target.display()
-            ))
-        })?;
+        let cannot = |named: &str, e: std::io::Error| {
+            Error::Output(format!("cannot move the finished file to {named}: {e}"))
+        };
+        if let Ok(old) = std::fs::metadata(&self.target) {
+            if old.is_file() {
+                std::fs::set_permissions(&self.tmp, old.permissions())
+                    .map_err(|e| cannot(&self.named, e))?;
+            }
+        }
+        std::fs::rename(&self.tmp, &self.target).map_err(|e| cannot(&self.named, e))?;
         self.moved = true;
         Ok(())
     }
@@ -309,6 +377,15 @@ impl Drop for TempOutput {
             let _ = std::fs::remove_file(&self.tmp);
         }
     }
+}
+
+/// Finds out, before any work is done, whether a video can be written to `target`: creates the
+/// temporary file the encoder would write to, beside the target, and removes it again.
+///
+/// The error says what is in the way: the directory does not exist or does not take files, or
+/// what is at the target is a directory, a device or a pipe.
+pub fn check_target(target: &Path) -> Result<(), Error> {
+    TempOutput::create(target).map(drop)
 }
 
 /// The running `ffmpeg`. It is killed and reaped when this is dropped.
@@ -331,7 +408,7 @@ impl Running {
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .spawn()
-            .map_err(|e| Error::Encoder(format!("cannot start {}: {e}", program.display())))?;
+            .map_err(|e| Error::Encoder(format!("cannot start {}: {e}", shown(program))))?;
         let (stdin, stderr) = (child.stdin.take(), child.stderr.take());
         let running = Running {
             stderr: match stderr {
@@ -456,7 +533,8 @@ pub struct Encoder {
 }
 
 impl Encoder {
-    /// Creates the temporary file beside `target` and starts `ffmpeg`.
+    /// Creates the temporary file beside `target` and starts `ffmpeg`. When `target` is a
+    /// symbolic link, the temporary file is beside the file the link names.
     ///
     /// `limit` is the time the whole encode may take, from now until [`Encoder::finish`]
     /// returns. When it passes, `ffmpeg` is killed and the call that was waiting returns an
@@ -596,7 +674,9 @@ impl Encoded {
         self.frames
     }
 
-    /// Renames the file to the target it was made for, replacing a file that is there.
+    /// Renames the file to the target it was made for, replacing a file that is there. The new
+    /// file takes over the permissions of the one it replaces. When the target is a symbolic
+    /// link, the file the link names is the one replaced.
     pub fn commit(self) -> Result<(), Error> {
         self.output.commit()
     }

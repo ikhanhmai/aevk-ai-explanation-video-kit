@@ -101,24 +101,10 @@ pub(crate) fn describe(v: &Value) -> String {
     }
 }
 
-/// The string in double quotes, shortened when long, with control characters escaped.
+/// The string in double quotes, shortened when long, with control, line-breaking and invisible
+/// characters written as `\u{...}`.
 pub(crate) fn quote(s: &str) -> String {
-    let mut out = String::from("\"");
-    for (n, c) in s.chars().enumerate() {
-        if n == 48 {
-            out.push_str("...");
-            break;
-        }
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            c if c.is_control() => out.push_str(&format!("\\u{:04x}", c as u32)),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
+    crate::escape::quoted(s, Some(48))
 }
 
 struct Strict<'a> {

@@ -11,25 +11,16 @@ use flatshade::{render_frame, FontSet, RenderOptions, Scene};
 use serde_json::Value;
 use wordstamp::Timeline;
 
-/// The renderer crate's example scene, when this crate is built inside the workspace.
-fn renderer_example() -> Option<String> {
-    let path = crate_dir().join("../flatshade/scenes/hydraulic-press.json");
-    std::fs::read_to_string(path).ok()
-}
-
 #[test]
 fn the_bundled_scene_is_the_renderer_example() {
-    let Some(example) = renderer_example() else {
-        // Outside the workspace there is nothing to compare with.
-        let note = "note: skipped the_bundled_scene_is_the_renderer_example: the flatshade crate is not beside this one\n";
-        let _ = std::io::stderr().lock().write_all(note.as_bytes());
-        return;
-    };
+    // The scene the demo renders is the constant of the renderer crate, not a copy of it ...
+    assert!(SCENE_JSON == flatshade::EXAMPLE_SCENE);
+    // ... and the file kept beside the word timeline, for reading, is that text byte for byte.
     assert!(
-        example == SCENE_JSON,
-        "assets/hydraulic-press.json differs from crates/flatshade/scenes/hydraulic-press.json; \
-         copy the renderer's example over it, then bring assets/hydraulic-press.words.json in line \
-         with its captions"
+        read("assets/hydraulic-press.json") == flatshade::EXAMPLE_SCENE,
+        "assets/hydraulic-press.json differs from the example scene of the flatshade crate; \
+         copy crates/flatshade/scenes/hydraulic-press.json over it, then bring \
+         assets/hydraulic-press.words.json in line with its captions"
     );
 }
 
@@ -86,15 +77,89 @@ fn the_bundled_words_give_exactly_the_captions_of_the_scene() {
         [
             "small push",
             "long stroke",
-            "same pressure",
             "wider piston",
-            "bigger force",
-            "short lift"
+            "short lift",
+            "same pressure",
+            "bigger force"
         ]
     );
     // every word is spoken inside the scene
     let scene = Scene::from_json(SCENE_JSON, &FontSet::bundled()).unwrap();
     assert!(timeline.duration() <= scene.duration());
+    // and the last caption is still there in the last frame
+    let last_frame = (scene.frame_count() - 1) as f64 / scene.fps();
+    let last_end = chunks.chunks().last().unwrap().end;
+    assert!(
+        last_end > last_frame,
+        "{last_end} s, last frame at {last_frame} s"
+    );
+}
+
+/// Puts a chunk list into a scene the way the `wordstamp` README does it with `jq`:
+/// `.captions.chunks = $c[0].chunks`.
+fn spliced(scene_json: &str, chunks_json: &str) -> String {
+    let mut scene: Value = serde_json::from_str(scene_json).unwrap();
+    let written: Value = serde_json::from_str(chunks_json).unwrap();
+    scene["captions"]["chunks"] = written["chunks"].clone();
+    scene.to_string()
+}
+
+#[test]
+fn what_wordstamp_writes_goes_into_a_scene_and_renders_the_example() {
+    // The one contract between the two crates: the text `Chunks::to_json` writes is a chunk
+    // list the renderer's strict loader takes. No code of aevk is between the two here.
+    let timeline = Timeline::from_json(WORDS_JSON).unwrap();
+    let chunks_json = wordstamp::chunk(&timeline, &chunk_options()).to_json();
+    assert!(chunks_json.starts_with("{\"chunks\": [\n"), "{chunks_json}");
+    let fonts = FontSet::bundled();
+    let with_chunks = Scene::from_json(&spliced(SCENE_JSON, &chunks_json), &fonts).unwrap_or_else(
+        |diagnostics| {
+            let lines: Vec<String> = diagnostics.iter().map(|d| d.to_string()).collect();
+            panic!(
+                "the renderer refuses what wordstamp wrote:\n{}",
+                lines.join("\n")
+            )
+        },
+    );
+    let example = Scene::from_json(flatshade::EXAMPLE_SCENE, &fonts).unwrap();
+    let options = RenderOptions {
+        size: Some((135, 240)),
+        ..RenderOptions::default()
+    };
+    // a time in every chunk, with one word and with two, between chunks, and the last frame
+    for time in [
+        0.0,
+        0.3,
+        0.7,
+        1.3,
+        1.9,
+        2.42,
+        2.6,
+        3.1,
+        3.7,
+        4.1,
+        4.5,
+        5.0,
+        5.3,
+        5.7,
+        179.0 / 30.0,
+    ] {
+        let ours = render_frame(&with_chunks, time, &options);
+        let theirs = render_frame(&example, time, &options);
+        assert!(ours.rgba == theirs.rgba, "the frame at {time} s differs");
+    }
+    // the captions are in those frames: half a second in, "small" is on screen
+    let with_caption = render_frame(&with_chunks, 0.3, &options);
+    assert!(with_caption.pixels_of("captions").unwrap_or(0) > 0);
+    // and they come from the chunk list: with another word the pixels change
+    let moved = WORDS_JSON.replace("\"Small\"", "\"Smaller\"");
+    let other = Timeline::from_json(&moved.replace("Small push,", "Smaller push,")).unwrap();
+    let other_json = wordstamp::chunk(&other, &chunk_options()).to_json();
+    let other_scene = Scene::from_json(&spliced(SCENE_JSON, &other_json), &fonts).unwrap();
+    assert!(
+        render_frame(&other_scene, 0.3, &options).rgba
+            != render_frame(&example, 0.3, &options).rgba
+    );
 }
 
 #[test]
@@ -151,7 +216,9 @@ fn the_frames_are_the_ones_the_renderer_has_on_record() {
         return;
     };
     let prepared = prepare_bundled().unwrap();
-    let fps = aevk::Fps::from_whole(prepared.scene.fps()).unwrap();
+    let rate = aevk::Fps::from_whole(prepared.scene.fps())
+        .unwrap()
+        .frame_rate();
     let options = RenderOptions {
         size: Some((135, 240)),
         ..RenderOptions::default()
@@ -167,7 +234,7 @@ fn the_frames_are_the_ones_the_renderer_has_on_record() {
         if index % 45 != 0 && index != 179 {
             continue;
         }
-        let frame = render_frame(&prepared.scene, fps.time_of(index), &options);
+        let frame = render_frame(&prepared.scene, rate.time_of(index), &options);
         assert_eq!(aevk::demo::sha256_hex(&frame.rgba), hash, "frame {index}");
         compared += 1;
     }

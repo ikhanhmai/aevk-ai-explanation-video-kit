@@ -13,22 +13,22 @@
     },
     {
       "id": "s02",
-      "text": "Same pressure, wider piston.",
+      "text": "Wider piston, short lift.",
       "words": [
-        {"text": "Same", "start": 2.50, "end": 2.80},
-        {"text": "pressure,", "start": 2.85, "end": 3.40},
-        {"text": "wider", "start": 3.60, "end": 3.90},
-        {"text": "piston.", "start": 3.95, "end": 4.20}
+        {"text": "Wider", "start": 2.50, "end": 2.80},
+        {"text": "piston,", "start": 2.85, "end": 3.40},
+        {"text": "short", "start": 3.60, "end": 3.90},
+        {"text": "lift.", "start": 3.95, "end": 4.20}
       ]
     },
     {
       "id": "s03",
-      "text": "Bigger force, short lift.",
+      "text": "Same pressure, bigger force.",
       "words": [
-        {"text": "Bigger", "start": 4.40, "end": 4.72},
-        {"text": "force,", "start": 4.75, "end": 5.10},
-        {"text": "short", "start": 5.25, "end": 5.47},
-        {"text": "lift.", "start": 5.50, "end": 5.85}
+        {"text": "Same", "start": 4.40, "end": 4.72},
+        {"text": "pressure,", "start": 4.75, "end": 5.10},
+        {"text": "bigger", "start": 5.25, "end": 5.47},
+        {"text": "force.", "start": 5.50, "end": 5.90}
       ]
     }
   ]

@@ -1,4 +1,4 @@
-//! Finding ffmpeg and ffprobe among real files: the order of the three sources, what counts as a
+//! Finding ffmpeg and ffprobe among real files: the order of the four sources, what counts as a
 //! program, and what happens when a program is something else.
 #![cfg(unix)]
 
@@ -32,7 +32,7 @@ fn patiently<T>(mut ask: impl FnMut() -> Result<T, String>) -> Result<T, String>
     let mut last = ask();
     for _ in 0..500 {
         match &last {
-            Err(reason) if reason.contains("cannot be started") => {
+            Err(reason) if reason.contains("cannot start") => {
                 std::thread::sleep(Duration::from_millis(10));
                 last = ask();
             }
@@ -43,11 +43,12 @@ fn patiently<T>(mut ask: impl FnMut() -> Result<T, String>) -> Result<T, String>
 }
 
 #[test]
-fn option_wins_over_variable_wins_over_path() {
+fn option_wins_over_the_two_variables_which_win_over_path() {
     let dir = scratch("env-order");
     let on_path = dir.join("bin");
     std::fs::create_dir_all(&on_path).unwrap();
     let from_path = script(&on_path, "ffmpeg", 0o755, "x");
+    let by_shared_variable = script(&dir, "ffmpeg-vidlint-variable", 0o755, "x");
     let by_variable = script(&dir, "ffmpeg-variable", 0o755, "x");
     let by_option = script(&dir, "ffmpeg-option", 0o755, "x");
     let mut env = vars(&on_path);
@@ -56,18 +57,45 @@ fn option_wins_over_variable_wins_over_path() {
     let found = locate(ToolKind::Ffmpeg, &choice, &env).unwrap();
     assert_eq!((found.path, found.source), (from_path, Source::Path));
 
+    // the variable the vidlint command reads is enough ...
+    env.vidlint_ffmpeg = Some(by_shared_variable.clone().into_os_string());
+    let found = locate(ToolKind::Ffmpeg, &choice, &env).unwrap();
+    assert_eq!(
+        (found.path, &found.source),
+        (
+            by_shared_variable,
+            &Source::Variable("VIDLINT_FFMPEG".to_string())
+        )
+    );
+    assert_eq!(found.source.describe(ToolKind::Ffmpeg), "VIDLINT_FFMPEG");
+
+    // ... and aevk's own wins over it
     env.ffmpeg = Some(by_variable.clone().into_os_string());
     let found = locate(ToolKind::Ffmpeg, &choice, &env).unwrap();
-    assert_eq!((found.path, found.source), (by_variable, Source::Variable));
+    assert_eq!(
+        (found.path, &found.source),
+        (by_variable, &Source::Variable("AEVK_FFMPEG".to_string()))
+    );
+    assert_eq!(found.source.describe(ToolKind::Ffmpeg), "AEVK_FFMPEG");
 
     choice.ffmpeg = Some(by_option.clone());
     let found = locate(ToolKind::Ffmpeg, &choice, &env).unwrap();
-    assert_eq!((found.path, found.source), (by_option, Source::Option));
+    assert_eq!((found.path, &found.source), (by_option, &Source::Explicit));
+    assert_eq!(found.source.describe(ToolKind::Ffmpeg), "--ffmpeg");
 
     // the choice of one program says nothing about the other
     assert_eq!(
         locate(ToolKind::Ffprobe, &choice, &env).unwrap_err(),
         "ffprobe is not on PATH"
+    );
+    // a variable that names nothing usable is the answer: the places after it are not tried
+    env.ffprobe = Some(dir.join("not-there").into_os_string());
+    env.vidlint_ffprobe = Some(script(&dir, "ffprobe-vidlint-variable", 0o755, "x").into());
+    script(&on_path, "ffprobe", 0o755, "x");
+    let reason = locate(ToolKind::Ffprobe, &choice, &env).unwrap_err();
+    assert!(
+        reason.starts_with("AEVK_FFPROBE is ") && reason.ends_with("not an executable file"),
+        "{reason}"
     );
 }
 
@@ -123,7 +151,7 @@ fn a_bare_name_is_looked_up_on_path() {
         ffprobe: None,
     };
     let found = locate(ToolKind::Ffmpeg, &choice, &vars(&dir)).unwrap();
-    assert_eq!((found.path, found.source), (other, Source::Option));
+    assert_eq!((found.path, found.source), (other, Source::Explicit));
 }
 
 #[test]
@@ -165,9 +193,31 @@ fn the_version_is_asked_of_the_program_itself() {
     )
     .unwrap_err();
     assert!(
-        reason.starts_with("/no/such/dir/ffmpeg cannot be started"),
+        reason.starts_with("cannot start /no/such/dir/ffmpeg: "),
         "{reason}"
     );
+}
+
+#[test]
+fn a_program_that_does_not_answer_is_given_up_after_the_time_limit() {
+    let dir = scratch("env-silent");
+    let silent = dir.join("ffmpeg");
+    std::fs::write(&silent, "#!/bin/sh\nexec sleep 30\n").unwrap();
+    std::fs::set_permissions(&silent, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let started = std::time::Instant::now();
+    let reason =
+        patiently(|| version_of(ToolKind::Ffmpeg, &silent, Duration::from_secs(1))).unwrap_err();
+    assert_eq!(
+        reason,
+        format!("{} did not answer `-version` within 1 s", silent.display())
+    );
+    let reason =
+        aevk::env::encoders(&silent, Duration::from_secs(1)).expect_err("it lists nothing");
+    assert_eq!(
+        reason,
+        format!("{} did not list its encoders within 1 s", silent.display())
+    );
+    assert!(started.elapsed() < Duration::from_secs(20));
 }
 
 #[test]
@@ -220,5 +270,5 @@ fn every_missing_encoder_is_in_one_error() {
     let found = require(&choice, &EnvVars::default(), limit, &["aac", "mpeg4"]).unwrap();
     assert_eq!(found.ffmpeg.version, "0.0-standin");
     assert_eq!(found.ffprobe.version, "0.0-standin");
-    assert_eq!(found.ffmpeg.source, Source::Option);
+    assert_eq!(found.ffmpeg.source, Source::Explicit);
 }

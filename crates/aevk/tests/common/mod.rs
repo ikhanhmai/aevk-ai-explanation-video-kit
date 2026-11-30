@@ -54,14 +54,29 @@ pub fn aevk() -> Command {
 }
 
 /// The `aevk` command in an environment where no ffmpeg can be found: `PATH` is an empty
-/// directory and the two variables are not set.
+/// directory and none of the four variables that can name a program is set.
 pub fn aevk_without_tools(empty_dir: &Path) -> Command {
     let mut command = aevk();
+    command.env("PATH", empty_dir);
+    for variable in [
+        env::FFMPEG_VAR,
+        env::FFPROBE_VAR,
+        env::VIDLINT_FFMPEG_VAR,
+        env::VIDLINT_FFPROBE_VAR,
+    ] {
+        command.env_remove(variable);
+    }
     command
-        .env("PATH", empty_dir)
-        .env_remove(env::FFMPEG_VAR)
-        .env_remove(env::FFPROBE_VAR);
-    command
+}
+
+/// Standard output that takes nothing: every write to it fails with "no space left". `None`
+/// where there is no such device.
+pub fn full_device() -> Option<Stdio> {
+    let device = std::fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .ok()?;
+    Some(Stdio::from(device))
 }
 
 pub fn run(command: &mut Command) -> Output {
@@ -141,6 +156,9 @@ pub struct StandIns {
     pub ffmpeg_without_h264: PathBuf,
     /// Answers `-version` and nothing else.
     pub ffprobe: PathBuf,
+    /// Answers `-version` as ffprobe does, and every other question with text that is not what
+    /// ffprobe prints, with status 0.
+    pub ffprobe_that_prints_rubbish: PathBuf,
 }
 
 #[cfg(unix)]
@@ -226,6 +244,11 @@ pub fn stand_ins() -> &'static StandIns {
             ffprobe: script(
                 "ffprobe",
                 "#!/bin/sh\necho \"ffprobe version 0.0-standin Copyright (c) nobody\"\n"
+                    .to_string(),
+            ),
+            ffprobe_that_prints_rubbish: script(
+                "ffprobe-rubbish",
+                "#!/bin/sh\ncase \"$1\" in\n  -version) echo \"ffprobe version 0.0-standin Copyright (c) nobody\"; exit 0 ;;\nesac\necho \"this is not what ffprobe prints\"\nexit 0\n"
                     .to_string(),
             ),
         }

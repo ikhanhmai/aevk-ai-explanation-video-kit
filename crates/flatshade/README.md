@@ -1,5 +1,7 @@
 # flatshade
 
+Part of the [AI Explanation Video Kit](https://github.com/ikhanhmai/aevk-ai-explanation-video-kit).
+
 Declarative scenes to deterministic flat-shaded cutaway animation on the CPU, with layout checks.
 
 **Status: pre-release; formats and flags will change.**
@@ -35,14 +37,20 @@ Developed and tested with Rust 1.97 on Linux x86-64. The examples below are run 
 flatshade <command> <scene.json> [options]
 ```
 
-Every command takes `--json` (print one JSON document instead of text), `--font <file>` (also load
-that font file; repeatable) and `--help` (print help and do nothing else). A bare `--` ends the
-options: what follows is the scene file even if its name starts with a dash. File names and options
-must be valid Unicode.
+Every command takes `--json` (print one JSON document instead of text, see
+[Exit codes and JSON documents](#exit-codes-and-json-documents)), `--font <file>` (also load that
+font file; repeatable) and `--help` (print help and do nothing else). `-o` is short for `--out`,
+as `-o <path>` or `-o=<path>`. Apart from `--font`, an option that takes a value may be given
+once; giving it twice is an error. A bare `--` ends the options: what follows is the scene file
+even if its name starts with a dash. File names and options must be valid Unicode.
+
+`flatshade --version` prints the version, and `flatshade --licences` prints the licence of the two
+fonts that are built into the program.
 
 ### validate
 
 Loads the scene strictly and prints every problem it finds, not only the first. Renders nothing.
+A byte order mark at the start of the file is ignored.
 
 ```text
 $ flatshade validate scenes/hydraulic-press.json
@@ -64,7 +72,9 @@ invalid scene: 7 problems
 ```
 
 Each line is a diagnostic: a stable code, a JSON pointer into the file, what was found, what was
-expected and, where there is an obvious one, a hint. With `--json`:
+expected and, where there is an obvious one, a hint. A key or a value of the file is printed so
+that it cannot break the line: a control character, a line break or an invisible character is
+written as `\u{...}` with its number, for example `\u{000a}`. With `--json`:
 
 ```text
 $ flatshade validate tests/fixtures/invalid/colour-five-digits.json --json
@@ -76,24 +86,31 @@ $ flatshade validate tests/fixtures/invalid/colour-five-digits.json --json
       "expected": "a colour written #rgb, #rrggbb or #rrggbbaa",
       "found": "\"#c9ced\"",
       "hint": "this has 5 hex digits; use 3, 6 or 8",
-      "pointer": "/objects/1/fill"
+      "pointer": "/objects/1/fill",
+      "severity": "error"
     }
   ],
+  "exit_code": 1,
   "ok": false
 }
 ```
+
+Every problem found while loading is an error, so `severity` is always `"error"` here; `hint` is
+`null` when there is none.
 
 ### still
 
 Writes one PNG per time. `--out` is a directory, or a `.png` file when one time is given. In a
 directory the files are named after the time with three decimals, so two times closer than 0.001 s
-are refused rather than written over each other.
+are refused rather than written over each other. A directory is created when it is missing. The
+directory of a `.png` file is not: `--out out/still.png` without a directory `out` is refused,
+before anything is rendered, with `cannot write out/still.png: the directory out does not exist`.
 
 ```text
 $ flatshade still scenes/hydraulic-press.json --at 0.5,3.3,5.8 --out stills
 stills/still_0.500.png  t=0.5  1080x1920  sha256 79e89ffa6ccfc3fb36e5964c303a259d59fc4cc0e9da052db5535e0d00d72853
-stills/still_3.300.png  t=3.3  1080x1920  sha256 c0da5b036269c91884291ce9215467254620720d825160c01031bd436b9e870a
-stills/still_5.800.png  t=5.8  1080x1920  sha256 aa24105974982c79ddad9696eed7096c10a26c0d9e21d42777e4fc44b06a7731
+stills/still_3.300.png  t=3.3  1080x1920  sha256 c42b0a42c537cbc88d2d5ec436ecb565700e8c425295af59fb50c38b636e1bd3
+stills/still_5.800.png  t=5.8  1080x1920  sha256 ff0d258d0be7e9068b5888d8cfbcc09d1505dc903daf1e7588d956e2c78ef751
 ```
 
 The hash is the SHA-256 of the frame's RGBA bytes, not of the PNG file.
@@ -101,11 +118,12 @@ The hash is the SHA-256 of the frame's RGBA bytes, not of the PNG file.
 ### render
 
 Renders every frame of the scene, in parallel, and writes them in order: PNG files into a
-directory, or raw RGBA on standard output.
+directory, or raw RGBA on standard output. Here at a quarter of the scene's size; without
+`--scale` the frames are 1080x1920.
 
 ```text
-$ flatshade render scenes/hydraulic-press.json --out frames
-180 frames of 1080x1920 at 30 fps written to frames (frame_000000.png to frame_000179.png)
+$ flatshade render scenes/hydraulic-press.json --out frames --scale 0.25
+180 frames of 270x480 at 30 fps written to frames (frame_000000.png to frame_000179.png)
 ```
 
 With `--raw` each frame is `width * height * 4` bytes, rows top to bottom, and the summary goes to
@@ -114,16 +132,24 @@ standard error. Encoding is left to another program; for example, with ffmpeg in
 ```text
 $ flatshade render scenes/hydraulic-press.json --raw | \
     ffmpeg -hide_banner -loglevel error -f rawvideo -pix_fmt rgba -s 1080x1920 -r 30 -i - \
-           -c:v libx264 -pix_fmt yuv420p -y press.mp4
+           -vf scale=out_color_matrix=bt709:out_range=tv,format=yuv420p -c:v libx264 \
+           -color_primaries bt709 -color_trc bt709 -colorspace bt709 -color_range tv \
+           -movflags +faststart -y press.mp4
 180 frames of 1080x1920 RGBA at 30 fps written to standard output
 ```
 
-Options: `--fps <n|n/d>` (default: the scene's own; for example `29.97` or `30000/1001`),
-`--threads <n>` (default: one per CPU). Frame `i` shows the time `i / fps`; the number of frames is
-`duration * fps`, rounded.
+The `scale` filter and the four colour options belong together: ffmpeg 6.1 converts RGB to YUV
+with the BT.601 matrix unless it is told which one to use, while players take a file of this size
+for BT.709 and then show shifted colours. With them, the file is converted and tagged as BT.709,
+and `+faststart` puts its index in front of the picture data. The result has no audio track, so a
+lint that expects one has to be told: `vidlint check press.mp4 --no-audio`.
 
-`render --out` refuses a directory that already holds frames with a higher number than it would
-write, so that frames of two renders are never mixed.
+Options: `--fps <n|n/d>` (default: the scene's own; for example `29.97` or `30000/1001`; above 0
+and at most 240, written with numbers of at most 1e15), `--threads <n>` (default: one per CPU).
+Frame `i` shows the time `i / fps`; the number of frames is `duration * fps`, rounded.
+
+`render --out` creates the directory when it is missing, and refuses one that already holds frames
+with a higher number than it would write, so that frames of two renders are never mixed.
 
 ### Options that still, render and hash share
 
@@ -143,7 +169,9 @@ and 18 pixels with 3, 2 and 1 samples), and no line is thinner than `2 / samples
 ### check
 
 Experimental. Sweeps the whole timeline at a fixed step and reads, for each sampled time, which
-entity owns which pixels. Exit code 1 when it reports an error.
+entity owns which pixels. Captions are not left to the sweep: every caption chunk is measured
+once, at full size, and one that does not fit the frame or its margin is reported however briefly
+it is shown. Exit code 1 when the check reports an error.
 
 ```text
 $ flatshade check scenes/hydraulic-press.json
@@ -184,9 +212,23 @@ What the check reports:
 | FS0506 | scenery-hidden | warning | Less than a fifth of a prism, polygon or cylinder is visible. |
 | FS0507 | text-over-arrow | warning | The box of a label or of the captions covers part of an arrow. |
 
+A caption chunk that is too wide is reported for itself, with a pointer to it in the scene file,
+the time it is on screen and the number of samples that fall into that time, which can be 0:
+
+```text
+error   FS0503 off-frame       captions: "pneumonoultramicroscopic" at /captions/chunks/1 reaches 39 px beyond the frame edge (1.01 s to 1.09 s, 0 samples)
+```
+
+With `--json` the document has one key, `check`: an object with `ok`, `errors`, `warnings`,
+`samples`, `step`, `margin`, `persist`, `size`, `findings` and `entities`. A finding has `code`,
+`rule`, `severity` (`"error"` or `"warning"`), `entity`, `other` (the second party of an overlap,
+or `null`), `pointer` (to a caption chunk, or `null`), `from`, `to`, `samples` and `detail`. An
+entity has `id`, `kind`, `samples_drawn`, `samples_visible` and `max_pixels`.
+
 What it does not catch:
 
-- Anything shorter than `step * persist` seconds, and anything between two samples.
+- Anything shorter than `step * persist` seconds, and anything between two samples. The width of
+  a caption chunk is the exception.
 - Whether the picture means what you intended: it does not know which object is the subject of a
   shot, so a label or a wall in front of the subject is not reported.
 - Contrast and legibility: white text on a white object, text too small to read.
@@ -194,8 +236,6 @@ What it does not catch:
 - Objects that are less than half opaque: they never own pixels, so they are neither "hidden" nor
   "visible" while faded.
 - Slivers thinner than a pixel: the check renders with one sample per pixel.
-- A caption line too wide for the frame is only seen while that caption is on screen at a sampled
-  time.
 - Captions against the audio they belong to: the check never sees the audio.
 
 ### hash
@@ -206,15 +246,15 @@ can be compared with `diff`.
 
 ```text
 $ flatshade hash scenes/hydraulic-press.json --scale 0.125 | tail -3
-000178 d04d7038595166f633addfa664d8ff4d03d29937d6e38f2d21072a7c860e57ad
-000179 514068453193a45a7bf277a18472474874bf6b37f74b83d261e5e11cac563dee
-digest 0974535e960373a9ff096e0aa5576ef89be15f2347f503a1918f58ba90136393
+000178 788d53d29f16bb7435adfc8c2d6ca5163409c9eabba74174e326443810752b28
+000179 4603187b1c47aa8f5967f4c31c9b9f6cf1af7b0dda29e3e773c751c0b78b0539
+digest 4055af0733398d300b2f1d2d6de75c911e46bc6607193a221ec7c0c05e99ba25
 ```
 
 `tests/golden/hydraulic-press-135x240.txt` holds the full output of that command and is checked by
 the test suite.
 
-### Exit codes
+### Exit codes and JSON documents
 
 | Code | Meaning |
 |---|---|
@@ -223,10 +263,46 @@ the test suite.
 | 2 | Usage or environment problem: bad flag or value, missing or unreadable file, output that cannot be written. |
 | 3 | Internal error. This is a bug. |
 
-With `--json` every command prints one JSON document with the keys `command` and `ok`, plus
-`diagnostics` for an invalid scene or `error` for a usage problem. It goes to standard output,
-except for `render --raw`, where standard output carries the frames and the document goes to
-standard error. Files are written under a temporary name and renamed into place.
+When a command cannot do its work (exit code 2 or 3) it prints one line on standard error,
+`flatshade: ` and the reason. After a mistake in the arguments, and only then, a second line says
+where the help is: `Try 'flatshade still --help'.`, or `Try 'flatshade --help'.` when no command
+was recognised. A missing file or a directory that cannot be written is not followed by it.
+
+A report that cannot be written to standard output (a full disk, a closed pipe) is exit code 2
+as well, whatever the report says. Files are written under a temporary name and renamed into
+place.
+
+With `--json` every command prints one JSON document, an object. It always has
+
+- `command`: the command, or `null` when none was recognised,
+- `ok`: `true` when the exit code is 0,
+- `exit_code`: the exit code.
+
+Beside these it has the result: `scene` and `diagnostics` for `validate`, `stills` for `still`,
+`render` and `output` for `render`, `width`, `height`, `fps`, `frames` and `digest` for `hash`,
+`check` for `check`. An invalid scene (exit code 1) gives `diagnostics` and no result. A command
+that could not do its work (exit code 2 or 3) gives no result but an `error`:
+
+```text
+$ flatshade still scenes/hydraulic-press.json --at 2.8 --out out/still.png --json
+{
+  "command": "still",
+  "error": {
+    "kind": "output",
+    "message": "cannot write out/still.png: the directory out does not exist"
+  },
+  "exit_code": 2,
+  "ok": false
+}
+```
+
+`kind` is `usage` (bad or missing arguments), `input` (the scene or a font cannot be read, or the
+font file is not a font), `output` (a result cannot be written) or `internal` (exit code 3). The
+line on standard error is printed in this case too.
+
+Keys are in snake_case. Times and other measured numbers are rounded to six decimals. The document
+goes to standard output, except for `render --raw`, where standard output carries the frames: its
+document goes to standard error, and is then the only thing printed there.
 
 ## The scene format: flatshade/0.0
 
@@ -295,7 +371,23 @@ them cover the same spot only the last in file order is kept.
 
 Text is drawn in screen space, on top of everything. A font is found by exact family and weight
 among the loaded fonts (Poppins 600 and 800 are built in; `--font` adds more). There is no fallback
-font, and a character without a glyph is an error, not a box.
+font, and a character without a glyph is an error (FS0302), not a box.
+
+The built-in Poppins covers Latin text with the accented letters of most European languages. It has
+no glyph for:
+
+- Greek letters, except π. The micro sign µ (U+00B5), the ohm sign Ω (U+2126) and the
+  increment sign ∆ (U+2206) are there; the Greek letters they look like, μ (U+03BC),
+  Ω (U+03A9) and Δ (U+0394), are not;
+- arrows such as →;
+- subscript digits such as ₂, and superscripts other than ¹ ² ³;
+- several Vietnamese letters, among them ư, ơ, ả and ệ;
+- Cyrillic, Chinese, Japanese and Korean;
+- emoji.
+
+Text is not composed either: an accented letter written as a letter followed by a combining mark
+(decomposed text) is rejected even though the font has the letter. Write the precomposed letter.
+For any of the above, load a font that covers it with `--font`.
 
 ### Timeline
 
@@ -342,12 +434,22 @@ start of its first word until `end`; each word appears at its own `start`, and t
 shift when a word appears. Words must be in time order and chunks must not overlap. `shadow` and
 `pop` (the scale a word starts at and how long it takes to reach full size) are optional.
 
+A word starts between 0 and 3600 seconds, the longest a scene can be; a later start is rejected
+(FS0103) with the hint that a scene lasts at most 3600 s. A chunk must start before the scene's
+last frame, which shows the time `(frames - 1) / fps`: a chunk that starts at or after that time
+would be seen for one frame or not at all, and is rejected (FS0304). In a scene of a single frame
+a chunk starts at 0. The `end` of a chunk may lie after the end of the scene, by any amount; the
+chunk is then shown until the scene ends.
+
 ## Diagnostics
 
 Codes are stable. `FS00xx` is about JSON and structure, `FS01xx` about values, `FS02xx` about the
 timeline, `FS03xx` about text, `FS04xx` about limits, `FS05xx` are findings of `check`. Every
 problem is reported; the "did you mean" hints stop after a while in a very large file with very
 many mistakes.
+
+In a printed line, a control character, a line break or an invisible character from the file is
+written as `\u{...}`; the JSON document carries the values as they are.
 
 | Code | Meaning |
 |---|---|
@@ -378,7 +480,7 @@ many mistakes.
 | FS0301 | A font family and weight that is not loaded. |
 | FS0302 | A character with no glyph in the chosen font. |
 | FS0303 | The scene contains text but the library was built without text support. |
-| FS0304 | Caption words or chunks are empty, out of order or overlapping. |
+| FS0304 | Caption words or chunks are empty, out of order or overlapping, or a chunk starts too late. |
 | FS0401 | More than 65535 faces in one scene. |
 
 ## Library
@@ -413,16 +515,31 @@ assert_eq!(report.errors(), 0);
 ```
 
 To render many frames, keep one `Renderer` per thread and call `Renderer::render`; it reuses its
-buffers and gives the same bytes as `render_frame`. The library has no threads, clocks or file
-access of its own.
+buffers and gives the same bytes as `render_frame`. `render_in_order` does that for a whole scene:
+it renders every frame on a number of threads and hands the frames on in frame order, and
+`FrameRate` says which time a frame shows (`index * den / num`, the arithmetic of the `render` and
+`hash` commands). Nothing else in the library starts a thread, and the library reads no clock and
+no file.
+
+Also in the library: `EXAMPLE_SCENE`, the text of `scenes/hydraulic-press.json`;
+`BUNDLED_FONT_LICENCE`, the licence text of the built-in fonts; and `Display` for a `Finding`,
+which gives the line `flatshade check` prints for it.
+
+The loader does not work when the `arbitrary_precision` feature of `serde_json` is switched on
+anywhere in the same build: every number of a scene is then reported as FS0005. Cargo builds one
+`serde_json` for a whole program, so the feature can come from another dependency.
 
 Cargo features, all on by default: `text` (labels and captions; without it a scene that contains
-text is rejected at load), `bundled-fonts` (`FontSet::bundled()`), `cli` (the `flatshade` command).
+text is rejected at load), `bundled-fonts` (`FontSet::bundled()` and `BUNDLED_FONT_LICENCE`), `cli`
+(the `flatshade` command).
 The library without `cli` builds for WebAssembly:
 
 ```sh
 cargo build -p flatshade --lib --no-default-features --features text,bundled-fonts --target wasm32-unknown-unknown
 ```
+
+On a target without threads, ask `render_in_order` for one thread: it then renders on the calling
+thread and starts none.
 
 ## Determinism
 
@@ -466,4 +583,8 @@ nothing beyond that scene has been compared. Encoded video is outside this crate
 The code is licensed under MIT or Apache-2.0, at your option. The crate also ships and embeds
 Poppins SemiBold and ExtraBold, which are distributed under the SIL Open Font License 1.1; the
 licence text is in `fonts/OFL.txt`. The crate's licence expression is therefore
-`(MIT OR Apache-2.0) AND OFL-1.1`. If you pass a built binary on, pass `fonts/OFL.txt` on with it.
+`(MIT OR Apache-2.0) AND OFL-1.1`.
+
+A built `flatshade` binary contains the two fonts and their licence text: `flatshade --licences`
+prints it. A program that uses the library with the `bundled-fonts` feature contains the fonts as
+well; the text is the constant `BUNDLED_FONT_LICENCE`.

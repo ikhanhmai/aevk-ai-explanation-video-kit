@@ -4,17 +4,22 @@ use std::fmt;
 
 /// Why a command stopped before it finished its work.
 ///
-/// The text of an error is the one message the command prints for it. Each variant has a stable
-/// name ([`Error::kind`]) that the JSON output carries, so that a caller can tell the cases apart
-/// without reading the message.
+/// The text of an error is the one message the command prints for it. A value from outside (a
+/// file name, what a program printed) is in it on one line: control characters, line breaks and
+/// invisible characters are written as `\u{...}`.
+///
+/// There are two families. [`Error::Layout`] and [`Error::Lint`] mean that a check ran and found
+/// problems: the exit code is 1. Every other variant means that the command could not do its
+/// work: the exit code is 2, or 3 for [`Error::Internal`], and [`Error::kind`] gives the stable
+/// name that the JSON output carries for it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
     /// The command line is wrong: an unknown option, a value that is not accepted.
     Usage(String),
-    /// `ffmpeg` or `ffprobe` was not found, is not what its name says, or `ffmpeg` lacks an
-    /// encoder.
+    /// `ffmpeg` or `ffprobe` was not found, is not what its name says or cannot be used, or
+    /// `ffmpeg` lacks an encoder.
     ToolsMissing(String),
-    /// A file cannot be written, moved into place or read back.
+    /// A file cannot be written, moved into place or read back, or the report cannot be printed.
     Output(String),
     /// `ffmpeg` could not be started, stopped before the file was complete, or reported success
     /// without writing one.
@@ -30,53 +35,37 @@ pub enum Error {
 }
 
 impl Error {
-    /// Every kind with its exit code and a one-line meaning, in the order of the variants.
+    /// Every kind [`Error::kind`] can return, with its exit code and a one-line meaning.
+    ///
+    /// The names are the ones the sibling commands use. Their fifth kind, `input`, is for a file
+    /// the user named that cannot be read; neither command of aevk reads one.
     pub const KINDS: &'static [(&'static str, u8, &'static str)] = &[
         ("usage", 2, "the command line is wrong"),
         (
-            "tools-missing",
-            2,
-            "a program is missing: ffmpeg or ffprobe was not found or is not usable, or ffmpeg lacks an encoder",
-        ),
-        (
             "output",
             2,
-            "a file cannot be written, moved into place or read back",
+            "the video cannot be written, moved into place or read back, or the report cannot be printed",
         ),
         (
-            "encoder",
+            "environment",
             2,
-            "the encode failed: ffmpeg could not be started, stopped early, or wrote nothing",
-        ),
-        (
-            "timeout",
-            2,
-            "a run of ffmpeg or ffprobe passed its time limit and was stopped",
-        ),
-        (
-            "layout",
-            1,
-            "the layout check of the scene found errors; nothing was rendered",
-        ),
-        (
-            "lint",
-            1,
-            "the lint of the encoded file found errors; the file was not written",
+            "a program is missing or failed: ffmpeg or ffprobe was not found or is not usable, ffmpeg lacks an encoder or stopped early, or a run passed its time limit",
         ),
         ("internal", 3, "a fault in aevk itself"),
     ];
 
-    /// A short stable name for the kind of error, used in JSON output.
-    pub fn kind(&self) -> &'static str {
+    /// The stable name of the kind of error, as the `error` of a JSON document carries it:
+    /// `usage`, `output`, `environment` or `internal`.
+    ///
+    /// `None` for [`Error::Layout`] and [`Error::Lint`]. A check that ran and found problems is
+    /// not an error in a JSON document: the document has the findings and no `error`.
+    pub fn kind(&self) -> Option<&'static str> {
         match self {
-            Error::Usage(_) => "usage",
-            Error::ToolsMissing(_) => "tools-missing",
-            Error::Output(_) => "output",
-            Error::Encoder(_) => "encoder",
-            Error::Timeout(_) => "timeout",
-            Error::Layout(_) => "layout",
-            Error::Lint(_) => "lint",
-            Error::Internal(_) => "internal",
+            Error::Usage(_) => Some("usage"),
+            Error::Output(_) => Some("output"),
+            Error::ToolsMissing(_) | Error::Encoder(_) | Error::Timeout(_) => Some("environment"),
+            Error::Internal(_) => Some("internal"),
+            Error::Layout(_) | Error::Lint(_) => None,
         }
     }
 
@@ -145,18 +134,33 @@ mod tests {
     }
 
     #[test]
-    fn the_table_of_kinds_is_the_variants() {
-        let errors = one_of_each();
-        assert_eq!(errors.len(), Error::KINDS.len());
-        for (error, (kind, code, meaning)) in errors.iter().zip(Error::KINDS) {
-            assert_eq!(error.kind(), *kind);
-            assert_eq!(error.exit_code(), *code, "{kind}");
-            assert!(!meaning.is_empty() && !meaning.ends_with('.'), "{kind}");
+    fn the_kinds_are_the_shared_ones_and_a_failed_check_has_none() {
+        let kinds: Vec<Option<&str>> = one_of_each().iter().map(Error::kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                Some("usage"),
+                Some("environment"),
+                Some("output"),
+                Some("environment"),
+                Some("environment"),
+                None,
+                None,
+                Some("internal"),
+            ]
+        );
+        for error in one_of_each() {
+            // a kind goes with "could not do its work", and only with that
+            assert_eq!(error.kind().is_some(), error.exit_code() >= 2, "{error:?}");
+            if let Some(kind) = error.kind() {
+                let row = Error::KINDS.iter().find(|row| row.0 == kind);
+                let (_, code, meaning) = row.expect("every kind is in the table");
+                assert_eq!(error.exit_code(), *code, "{kind}");
+                assert!(!meaning.is_empty() && !meaning.ends_with('.'), "{kind}");
+            }
         }
-        let mut names: Vec<&str> = Error::KINDS.iter().map(|k| k.0).collect();
-        names.sort();
-        names.dedup();
-        assert_eq!(names.len(), Error::KINDS.len(), "kinds are unique");
+        let names: Vec<&str> = Error::KINDS.iter().map(|k| k.0).collect();
+        assert_eq!(names, ["usage", "output", "environment", "internal"]);
     }
 
     #[test]

@@ -28,7 +28,10 @@ impl Scene {
     /// On failure the result lists every problem found, not only the first. `fonts` is the complete
     /// set of fonts the scene may use: a font is matched by exact family and weight, and every
     /// character of every label and caption must have a glyph in its font.
+    ///
+    /// A byte order mark at the start of the text is ignored.
     pub fn from_json(text: &str, fonts: &FontSet) -> Result<Scene, Vec<Diagnostic>> {
+        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
         let mut sink = Sink::default();
         let Some(root) = json::parse(text, &mut sink) else {
             return Err(sink.diags);
@@ -110,6 +113,7 @@ fn load(root: &Value, fonts: &FontSet, sink: &mut Sink) -> Option<Scene> {
     let ids = index_ids(&slots, sink);
 
     let duration = meta.as_ref().map(|m| m.duration);
+    let fps = meta.as_ref().map(|m| m.fps);
     let mut events: Vec<Event> = Vec::new();
     if let Some((v, p)) = top.opt("timeline") {
         if let Some(items) = json::array(v, &p, sink, "an array of events") {
@@ -121,7 +125,7 @@ fn load(root: &Value, fonts: &FontSet, sink: &mut Sink) -> Option<Scene> {
     }
     let captions = top
         .opt("captions")
-        .and_then(|(v, p)| load_captions(v, &p, fonts, duration, sink));
+        .and_then(|(v, p)| load_captions(v, &p, fonts, duration.zip(fps), sink));
     top.close(sink);
 
     let faces: usize = slots
@@ -826,6 +830,15 @@ fn load_shadow(v: &Value, pointer: &str, sink: &mut Sink) -> Option<Shadow> {
     })
 }
 
+/// Combining marks: the accents and dots that follow a letter in decomposed text.
+#[cfg(feature = "text")]
+fn is_combining_mark(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x0300..=0x036F | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF | 0xFE20..=0xFE2F
+    )
+}
+
 /// Reports the characters of `text` the font has no glyph for.
 fn check_glyphs(font: &FontSpec, text: &str, pointer: &str, sink: &mut Sink) {
     #[cfg(feature = "text")]
@@ -837,13 +850,20 @@ fn check_glyphs(font: &FontSpec, text: &str, pointer: &str, sink: &mut Sink) {
         let list: Vec<String> = missing
             .iter()
             .map(|c| {
-                if c.is_control() {
+                if is_combining_mark(*c) {
+                    format!("U+{:04X} (a combining mark)", *c as u32)
+                } else if crate::escape::is_escaped(*c) {
                     format!("U+{:04X}", *c as u32)
                 } else {
                     format!("U+{:04X} '{c}'", *c as u32)
                 }
             })
             .collect();
+        let hint = if missing.iter().any(|c| is_combining_mark(*c)) {
+            "the text may be decomposed (a letter followed by its accent as a character of its own), or lower-cased from a capital that carries a dot; use the precomposed letter; nothing is substituted"
+        } else {
+            "change the text or load a font that covers it; nothing is substituted"
+        };
         sink.push_hint(
             diag::MISSING_GLYPH,
             pointer,
@@ -852,7 +872,7 @@ fn check_glyphs(font: &FontSpec, text: &str, pointer: &str, sink: &mut Sink) {
                 "only characters that {} {} has a glyph for",
                 font.face.family, font.face.weight
             ),
-            "change the text or load a font that covers it; nothing is substituted".to_string(),
+            hint.to_string(),
         );
     }
     #[cfg(not(feature = "text"))]
@@ -1437,11 +1457,16 @@ fn load_caption_style(
     })
 }
 
+/// The longest scene, in seconds; caption words cannot start later.
+const MAX_DURATION: f64 = 3600.0;
+
+/// Reads the `captions` block. `timing` is the scene's duration and frame rate, when `meta` gave
+/// them.
 fn load_captions(
     v: &Value,
     pointer: &str,
     fonts: &FontSet,
-    duration: Option<f64>,
+    timing: Option<(f64, f64)>,
     sink: &mut Sink,
 ) -> Option<Captions> {
     let mut f = Fields::open(v, pointer, sink)?;
@@ -1463,14 +1488,15 @@ fn load_captions(
             ok = false;
             continue;
         };
+        // An end after the end of the scene is fine: the chunk is shown until the scene ends.
         let end = c.req("end", sink).and_then(|(v, p)| {
             json::number_in(
                 v,
                 &p,
                 sink,
                 0.0,
-                3600.0,
-                "an end time from 0 to 3600 seconds",
+                f64::MAX,
+                "an end time of 0 seconds or more",
             )
         });
         let words_key = c.req("words", sink).and_then(|(v, p)| {
@@ -1511,14 +1537,23 @@ fn load_captions(
                 Some(s)
             });
             let start = w.req("start", sink).and_then(|(v, p)| {
-                let t = json::number_in(
-                    v,
-                    &p,
-                    sink,
-                    0.0,
-                    3600.0,
-                    "a start time from 0 to 3600 seconds",
-                )?;
+                let t = json::number(v, &p, sink)?;
+                let expected = "a start time from 0 to 3600 seconds";
+                if t > MAX_DURATION {
+                    sink.push_hint(
+                        diag::RANGE,
+                        &p,
+                        describe(v),
+                        expected,
+                        "a scene lasts at most 3600 s; cut the timeline or split the film"
+                            .to_string(),
+                    );
+                    return None;
+                }
+                if t < 0.0 {
+                    sink.push(diag::RANGE, &p, describe(v), expected);
+                    return None;
+                }
                 let floor = words.last().map(|w: &Word| w.start).or(previous_end);
                 match floor {
                     Some(lo) if t < lo - EPS_TIME => {
@@ -1557,13 +1592,33 @@ fn load_captions(
             ok = false;
             continue;
         }
-        if let Some(d) = duration {
-            if first >= d {
+        if let Some((duration, fps)) = timing {
+            // A chunk must be on screen before the film's last frame; in a scene of one frame it
+            // can only start with that frame.
+            let frames = (duration * fps).round().max(1.0);
+            let last_frame = (frames - 1.0) / fps;
+            if first >= duration {
                 sink.push(
                     diag::CAPTION_TIMING,
                     &cp,
-                    format!("a chunk that starts at {first} s in a scene that lasts {d} s"),
-                    "chunks that start before the end of the scene",
+                    format!("a chunk that starts at {first} s in a scene that lasts {duration} s"),
+                    "chunks that start before the last frame of the scene",
+                );
+                ok = false;
+                continue;
+            }
+            if first >= last_frame && first > 0.0 {
+                sink.push_hint(
+                    diag::CAPTION_TIMING,
+                    &cp,
+                    format!(
+                        "a chunk that starts at {first} s in a scene whose last frame is at {last_frame} s"
+                    ),
+                    "chunks that start before the last frame of the scene",
+                    format!(
+                        "frame {}, the last of {frames} at {fps} fps, shows {last_frame} s; start the chunk earlier or make the scene longer",
+                        frames - 1.0
+                    ),
                 );
                 ok = false;
                 continue;

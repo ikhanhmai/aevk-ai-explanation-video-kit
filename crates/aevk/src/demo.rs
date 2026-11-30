@@ -11,21 +11,23 @@
 //! silent audio track and no narration yet.
 
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use flatshade::{CheckOptions, CheckReport, FontSet, RenderOptions, Scene};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use wordstamp::{ChunkOptions, Chunks, Timeline};
+use wordstamp::{ChunkOptions, Chunks, Diagnostic, Timeline};
 
 use crate::encode::{self, Encoder, VideoSpec, AUDIO_ENCODER, VIDEO_ENCODER};
 use crate::env::{self, EnvVars, Tool, ToolChoice, Tools};
 use crate::error::Error;
+use crate::escape::{on_one_line, shown};
 use crate::fps::Fps;
-use crate::render;
 
-/// The bundled scene: a copy of the renderer crate's example, `scenes/hydraulic-press.json`.
-pub const SCENE_JSON: &str = include_str!("../assets/hydraulic-press.json");
+/// The bundled scene: the renderer crate's example, [`flatshade::EXAMPLE_SCENE`]. The file
+/// `assets/hydraulic-press.json` beside the word timeline is a copy of it for reading.
+pub const SCENE_JSON: &str = flatshade::EXAMPLE_SCENE;
 /// The bundled word timeline, written by hand to match the captions of [`SCENE_JSON`].
 pub const WORDS_JSON: &str = include_str!("../assets/hydraulic-press.words.json");
 /// Where the demo is written when no `--out` is given.
@@ -78,29 +80,25 @@ pub fn chunk_options() -> ChunkOptions {
 /// Puts caption chunks into a scene: returns the scene as JSON text with the `chunks` of its
 /// `captions` block replaced.
 ///
-/// The scene must already have a `captions` block, which holds the caption style. The text is
-/// read with a plain JSON parser here; strictness comes from loading the result with
-/// [`flatshade::Scene::from_json`].
+/// The scene must already have a `captions` block, which holds the caption style. The chunk list
+/// is the one [`Chunks::to_json`] writes, so the shape of a chunk is defined in one place, by
+/// `wordstamp`. The scene is read with a plain JSON parser here, which is not strict: a key that
+/// is there twice is taken once. [`prepare`] therefore loads the scene strictly before it calls
+/// this, and again afterwards. A byte order mark at the start of the scene is ignored.
 pub fn scene_with_captions(scene_json: &str, chunks: &Chunks) -> Result<String, String> {
+    let scene_json = scene_json.strip_prefix('\u{feff}').unwrap_or(scene_json);
     let mut scene: Value =
         serde_json::from_str(scene_json).map_err(|e| format!("the scene is not JSON: {e}"))?;
     let captions = scene
         .get_mut("captions")
         .and_then(Value::as_object_mut)
         .ok_or("the scene has no captions block to put the chunks into")?;
-    let list: Vec<Value> = chunks
-        .chunks()
-        .iter()
-        .map(|chunk| {
-            let words: Vec<Value> = chunk
-                .words
-                .iter()
-                .map(|word| json!({ "text": word.text, "start": word.start }))
-                .collect();
-            json!({ "words": words, "end": chunk.end })
-        })
-        .collect();
-    captions.insert("chunks".to_string(), Value::Array(list));
+    let list = serde_json::from_str::<Value>(&chunks.to_json())
+        .ok()
+        .and_then(|mut written| written.get_mut("chunks").map(Value::take))
+        .filter(Value::is_array)
+        .ok_or("the caption chunks were not written as a list")?;
+    captions.insert("chunks".to_string(), list);
     serde_json::to_string_pretty(&scene).map_err(|e| format!("the scene cannot be written: {e}"))
 }
 
@@ -115,37 +113,60 @@ pub struct Prepared {
     pub words: usize,
     /// Number of caption chunks the words were cut into.
     pub chunks: usize,
-    /// What the chunking found worth a look, one line each.
-    pub warnings: Vec<String>,
+    /// What the chunking found worth a look: `wordstamp`'s warnings, at most 1000 of them and
+    /// then one notice that the list was cut.
+    pub warnings: Vec<Diagnostic>,
 }
 
 /// Validates a word timeline, cuts it into caption chunks with `options`, puts the chunks into
 /// the scene and loads the scene strictly.
 ///
-/// On failure every diagnostic that was found is returned, one line each.
+/// The scene is loaded strictly twice: as it comes in, before anything is put into it, so that
+/// nothing the strict loader would refuse is lost on the way; and as it goes out, with the
+/// chunks in place. A byte order mark at the start of either text is ignored.
+///
+/// On failure every diagnostic that was found is returned, one line each, under a heading line
+/// that says which of the two inputs it is about. A timeline and a scene that are both invalid
+/// are both reported.
 pub fn prepare(
     scene_json: &str,
     words_json: &str,
     options: &ChunkOptions,
 ) -> Result<Prepared, Vec<String>> {
-    let lines = |what: &str, found: Vec<String>| -> Vec<String> {
+    fn lines(what: &str, found: impl IntoIterator<Item = String>) -> Vec<String> {
         let mut out = vec![format!("{what}:")];
         out.extend(found);
         out
+    }
+    let fonts = FontSet::bundled();
+    let timeline = Timeline::from_json(words_json);
+    let incoming = Scene::from_json(scene_json, &fonts);
+    let timeline = match (timeline, incoming) {
+        (Ok(timeline), Ok(_)) => timeline,
+        (timeline, incoming) => {
+            let mut problems = Vec::new();
+            if let Err(diagnostics) = timeline {
+                problems.extend(lines(
+                    "the word timeline is not valid",
+                    diagnostics.iter().map(|d| d.to_string()),
+                ));
+            }
+            if let Err(diagnostics) = incoming {
+                problems.extend(lines(
+                    "the scene is not valid",
+                    diagnostics.iter().map(|d| d.to_string()),
+                ));
+            }
+            return Err(problems);
+        }
     };
-    let timeline = Timeline::from_json(words_json).map_err(|diagnostics| {
-        lines(
-            "the word timeline is not valid",
-            diagnostics.iter().map(|d| d.to_string()).collect(),
-        )
-    })?;
     let chunks = wordstamp::chunk(&timeline, options);
     let scene_json = scene_with_captions(scene_json, &chunks)
-        .map_err(|reason| lines("the scene cannot take the captions", vec![reason]))?;
-    let scene = Scene::from_json(&scene_json, &FontSet::bundled()).map_err(|diagnostics| {
+        .map_err(|reason| lines("the scene cannot take the captions", [reason]))?;
+    let scene = Scene::from_json(&scene_json, &fonts).map_err(|diagnostics| {
         lines(
-            "the scene is not valid",
-            diagnostics.iter().map(|d| d.to_string()).collect(),
+            "the scene is not valid with the captions in place",
+            diagnostics.iter().map(|d| d.to_string()),
         )
     })?;
     Ok(Prepared {
@@ -153,7 +174,7 @@ pub fn prepare(
         scene_json,
         words: timeline.word_count(),
         chunks: chunks.chunks().len(),
-        warnings: chunks.warnings().iter().map(|d| d.to_string()).collect(),
+        warnings: chunks.warnings().to_vec(),
     })
 }
 
@@ -181,6 +202,11 @@ pub fn lint_profile(width: u32, height: u32, fps: Fps) -> Result<vidlint::Profil
     Ok(profile)
 }
 
+/// The number of threads the demo renders on when none was asked for: one per processor.
+pub fn default_threads() -> usize {
+    std::thread::available_parallelism().map_or(1, |n| n.get())
+}
+
 /// Lower-case hexadecimal SHA-256 of some bytes.
 pub fn sha256_hex(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
@@ -201,7 +227,7 @@ pub enum Event {
         /// Chunks they were cut into.
         chunks: usize,
         /// What the chunking found worth a look.
-        warnings: Vec<String>,
+        warnings: Vec<Diagnostic>,
     },
     /// The scene, with the chunks in place, loaded strictly.
     Scene {
@@ -255,6 +281,12 @@ fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
+/// A measured value for a JSON report: at most six decimals, so that no `6.006000000000001`
+/// reaches a document.
+fn round6(value: f64) -> f64 {
+    (value * 1e6).round() / 1e6
+}
+
 /// A number of seconds without floating-point noise such as `0.30000000000000004`.
 fn seconds_text(t: f64) -> String {
     let text = format!("{t:.4}");
@@ -266,12 +298,30 @@ fn seconds_text(t: f64) -> String {
     }
 }
 
+/// The facts of a scene in one line, in the order `flatshade validate` prints them. Both
+/// commands print the scene with this, so that their lines cannot differ.
+pub(crate) fn scene_facts(
+    width: u32,
+    height: u32,
+    seconds: f64,
+    fps: &dyn std::fmt::Display,
+    frames: usize,
+    objects: usize,
+) -> String {
+    format!(
+        "valid: {width}x{height}, {} s, {fps} fps, {}, {}",
+        seconds_text(seconds),
+        plural(frames, "frame", "frames"),
+        plural(objects, "object", "objects")
+    )
+}
+
 fn tool_text(tool: &Tool) -> String {
     format!(
         "{} {} ({}, from {})",
         tool.kind.name(),
-        tool.version,
-        tool.path.display(),
+        on_one_line(&tool.version),
+        shown(&tool.path),
         tool.source.describe(tool.kind)
     )
 }
@@ -293,6 +343,10 @@ fn line(label: &str, text: &str) -> String {
 
 impl Event {
     /// The step as text for people: one or more lines, each ending in a line break.
+    ///
+    /// A value from outside, such as a file name or the version a program reports, cannot add a
+    /// line: control characters, line breaks and invisible characters in it are written as
+    /// `\u{...}`.
     pub fn text(&self) -> String {
         match self {
             Event::Tools(tools) => line(
@@ -317,7 +371,7 @@ impl Event {
                     ),
                 );
                 for warning in warnings {
-                    out += &line("", warning);
+                    out += &line("", &on_one_line(&warning.to_string()));
                 }
                 out
             }
@@ -330,12 +384,7 @@ impl Event {
                 objects,
             } => line(
                 "scene",
-                &format!(
-                    "valid: {width}x{height}, {fps} fps, {} s, {}, {}",
-                    seconds_text(*seconds),
-                    plural(*frames, "frame", "frames"),
-                    plural(*objects, "object", "objects")
-                ),
+                &scene_facts(*width, *height, *seconds, fps, *frames, *objects),
             ),
             Event::Layout(report) => {
                 let mut out = line(
@@ -348,24 +397,8 @@ impl Event {
                     ),
                 );
                 for finding in &report.findings {
-                    let who = match &finding.other {
-                        Some(other) => format!("{} x {other}", finding.entity),
-                        None => finding.entity.clone(),
-                    };
-                    // the columns of `flatshade check`
-                    out += &line(
-                        "",
-                        &format!(
-                            "{:<7} {} {:<15} {who}: {} ({} s to {} s, {})",
-                            finding.rule.severity().name(),
-                            finding.rule.code(),
-                            finding.rule.name(),
-                            finding.detail,
-                            seconds_text(finding.from),
-                            seconds_text(finding.to),
-                            plural(finding.samples, "sample", "samples")
-                        ),
-                    );
+                    // the line `flatshade check` prints for it
+                    out += &line("", &on_one_line(&finding.to_string()));
                 }
                 out
             }
@@ -392,8 +425,9 @@ impl Event {
                 line(
                     "encoded",
                     &format!(
-                        "{} in {seconds:.2} s{rate} by ffmpeg {ffmpeg_version}",
-                        plural(*frames, "frame", "frames")
+                        "{} in {seconds:.2} s{rate} by ffmpeg {}",
+                        plural(*frames, "frame", "frames"),
+                        on_one_line(ffmpeg_version)
                     ),
                 ) + &line(
                     "",
@@ -419,8 +453,8 @@ impl Event {
                         "{verdict}: {}, {} (vidlint, profile {}; {})",
                         plural(report.summary.errors, "error", "errors"),
                         plural(report.summary.warnings, "warning", "warnings"),
-                        report.profile.name,
-                        report.profile.overrides.join(" ")
+                        on_one_line(&report.profile.name),
+                        on_one_line(&report.profile.overrides.join(" "))
                     ),
                 );
                 for finding in &report.findings {
@@ -434,20 +468,24 @@ impl Event {
                             "{} {}{when}: {}",
                             finding.code,
                             finding.severity.as_str(),
-                            finding.message
+                            on_one_line(&finding.message)
                         ),
                     );
                 }
                 out
             }
             Event::Written { path, bytes } => {
-                line("wrote", &format!("{} ({bytes} bytes)", path.display()))
+                line("wrote", &format!("{} ({bytes} bytes)", shown(path)))
             }
         }
     }
 
     /// The step for the JSON report: the key it goes under, and its value. `None` for a step
     /// that only announces the next one.
+    ///
+    /// Keys are in snake case, measured times have at most six decimals, and the warnings of the
+    /// captions are diagnostics with `code`, `severity`, `pointer`, `found`, `expected` and
+    /// `hint`. A path is given exactly, as far as it is Unicode.
     pub fn json(&self) -> Option<(&'static str, Value)> {
         Some(match self {
             Event::Tools(tools) => (
@@ -460,7 +498,11 @@ impl Event {
                 warnings,
             } => (
                 "captions",
-                json!({ "words": words, "chunks": chunks, "warnings": warnings }),
+                json!({
+                    "words": words,
+                    "chunks": chunks,
+                    "warnings": warnings.iter().map(Diagnostic::to_json).collect::<Vec<_>>(),
+                }),
             ),
             Event::Scene {
                 width,
@@ -476,7 +518,7 @@ impl Event {
                     "height": height,
                     "fps": fps.as_fraction(),
                     "frames": frames,
-                    "duration_s": seconds,
+                    "duration_s": round6(*seconds),
                     "objects": objects,
                 }),
             ),
@@ -523,59 +565,82 @@ impl Event {
     }
 }
 
-/// Every reason `out` cannot be the demo's output file, found without writing anything.
+/// Every reason the name `out` cannot be the name of the demo's output file, whatever is on the
+/// disk: these are mistakes on the command line.
+///
+/// Whether a file can be written under a good name is another question, which
+/// [`encode::check_target`] answers: that depends on the machine, not on the command line.
 pub fn target_problems(out: &Path) -> Vec<String> {
+    name_problems(out, cfg!(windows))
+}
+
+/// [`target_problems`] for a given system: on Windows a colon in a name is refused as well.
+fn name_problems(out: &Path, windows: bool) -> Vec<String> {
     let mut problems = Vec::new();
-    let shown = out.display();
+    let named = shown(out);
     let is_mp4 = out
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("mp4"));
     if out.file_name().is_none() {
-        problems.push(format!("--out {shown}: expected a file name"));
+        problems.push(format!("--out {named}: expected a file name"));
     } else if !is_mp4 {
         problems.push(format!(
-            "--out {shown}: the demo is an MP4 file; give a name that ends in .mp4"
+            "--out {named}: the demo is an MP4 file; give a name that ends in .mp4"
         ));
-    }
-    if out.is_dir() {
-        problems.push(format!("--out {shown}: it is a directory"));
-    } else if out.file_name().is_some() && encode::ends_like_a_directory(out) {
+    } else if encode::ends_like_a_directory(out) {
         // `demo.mp4/` has a last name that ends in .mp4, and no file can have that name
         problems.push(format!(
-            "--out {shown}: the name ends like a directory; give the name of a file"
+            "--out {named}: the name ends like a directory; give the name of a file"
         ));
-    } else if let Some(dir) = out.parent().filter(|dir| !dir.as_os_str().is_empty()) {
-        if dir.exists() && !dir.is_dir() {
-            problems.push(format!(
-                "--out {shown}: {} is not a directory",
-                dir.display()
-            ));
-        } else if !dir.is_dir() {
-            problems.push(format!(
-                "--out {shown}: the directory {} does not exist",
-                dir.display()
-            ));
-        }
+    }
+    // On Windows a colon after the drive letter selects an alternate data stream of a file:
+    // `name:1.mp4` would be written into a stream of `name`, and could not be renamed into place.
+    let has_colon = |part: &std::ffi::OsStr| part.to_string_lossy().contains(':');
+    let colon = out.components().any(|part| match part {
+        std::path::Component::Normal(name) => has_colon(name),
+        _ => false,
+    });
+    if windows && colon {
+        problems.push(format!(
+            "--out {named}: a file or directory name cannot contain a colon on Windows"
+        ));
     }
     problems
 }
 
+/// The error for a lint that could not be run to its end.
 fn lint_error(error: vidlint::Error) -> Error {
     match error {
         vidlint::Error::ToolMissing { tools, detail } => Error::ToolsMissing(format!(
-            "the lint could not run {}: {detail}",
-            tools.join(" and ")
+            "the lint could not run {}: {}",
+            on_one_line(&tools.join(" and ")),
+            on_one_line(&detail)
         )),
         vidlint::Error::Timeout { tool, seconds } => Error::Timeout(format!(
-            "the lint stopped: {tool} did not finish within {seconds} s; raise --timeout if the machine is slow"
+            "the lint stopped: {} did not finish within {seconds} s; raise --timeout if the machine is slow",
+            on_one_line(&tool)
         )),
+        // The program ran and printed something that is not what it prints: a fault of the
+        // program that is installed, not of the file and not of aevk.
+        broken @ vidlint::Error::ToolOutput { .. } => {
+            Error::ToolsMissing(format!("the lint stopped: {broken}"))
+        }
         vidlint::Error::Input { reason, .. } => Error::Output(format!(
-            "the lint cannot read the encoded file: {reason}"
+            "the lint cannot read the encoded file: {}",
+            on_one_line(&reason)
+        )),
+        vidlint::Error::Output(message) => Error::Output(format!(
+            "the lint could not write: {}",
+            on_one_line(&message)
         )),
         vidlint::Error::Internal(message) => {
-            Error::Internal(format!("the lint failed: {message}"))
+            Error::Internal(format!("the lint failed: {}", on_one_line(&message)))
         }
-        other => Error::Internal(format!("the lint refused its settings: {other}")),
+        // a profile or an argument that vidlint does not take is aevk's own mistake
+        other => Error::Internal(format!(
+            "the lint refused its settings: {}",
+            other.to_string().replace('\n', "; ")
+        )),
     }
 }
 
@@ -585,6 +650,10 @@ fn lint_error(error: vidlint::Error) -> Error {
 /// as it happens. On an error the steps that were finished have been reported, the `ffmpeg` that
 /// was started has been killed if it was still running, and no file, partial or temporary, is
 /// left behind. An existing file at `options.out` is only replaced when everything succeeded.
+///
+/// A target that cannot be written is found before anything else is done: a name that is not
+/// an MP4 file name is [`Error::Usage`], and a directory that is missing or does not take files,
+/// or a directory, device or pipe at the target, is [`Error::Output`].
 ///
 /// This holds for errors that are returned and for panics. It does not hold when the process is
 /// ended by a signal: then the hidden temporary file stays beside the target.
@@ -597,6 +666,8 @@ pub fn run(
     if !problems.is_empty() {
         return Err(Error::Usage(problems.join("\n")));
     }
+    // in milliseconds, before the programs are asked anything and before the scene is checked
+    encode::check_target(&options.out)?;
     let tools = env::require(
         &options.tools,
         vars,
@@ -624,7 +695,9 @@ pub fn run(
             ))
         })?,
     };
-    let frames = scene.frame_count_at(fps.as_f64());
+    // The renderer says how many frames there are and which time each shows.
+    let rate = fps.frame_rate();
+    let frames = rate.frame_count(scene);
     let spec = VideoSpec {
         width,
         height,
@@ -665,8 +738,8 @@ pub fn run(
         )));
     }
 
-    let threads = render::threads_used(
-        options.threads.unwrap_or_else(render::default_threads),
+    let threads = flatshade::render_threads(
+        options.threads.unwrap_or_else(default_threads),
         frames,
         width,
         height,
@@ -680,20 +753,31 @@ pub fn run(
     };
     let mut first = String::new();
     let mut last = String::new();
-    render::frames_in_order(
+    // Buffers the encoder is done with, for the render threads to fill again: no frame costs a
+    // fresh allocation.
+    let spare: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
+    let take_spare = || {
+        let mut spare = spare.lock().unwrap_or_else(|e| e.into_inner());
+        spare.pop().unwrap_or_default()
+    };
+    flatshade::render_in_order(
         scene,
         &render_options,
-        fps,
-        frames,
+        rate,
         threads,
-        &mut |index, rgba| {
+        // on the thread that rendered the frame: take its bytes, leave a buffer for the next one
+        |_, frame| std::mem::replace(&mut frame.rgba, take_spare()),
+        // on this thread, in frame order
+        |index, rgba: Vec<u8>| {
             if index == 0 {
                 first = sha256_hex(&rgba);
             }
             if index + 1 == frames {
                 last = sha256_hex(&rgba);
             }
-            encoder.write_frame(rgba)
+            let done = encoder.write_frame(rgba)?;
+            spare.lock().unwrap_or_else(|e| e.into_inner()).push(done);
+            Ok::<(), Error>(())
         },
     )?;
     let encoded = encoder.finish()?;
@@ -719,7 +803,7 @@ pub fn run(
         return Err(Error::Lint(format!(
             "the encoded file did not pass the lint ({}), so {} was not written",
             plural(lint_errors, "error", "errors"),
-            options.out.display()
+            shown(&options.out)
         )));
     }
 
@@ -753,10 +837,75 @@ mod tests {
         let broken = WORDS_JSON
             .replace("\"start\": 0.55", "\"start\": 0.45")
             .replace("\"s02\"", "\"s01\"");
+        assert_ne!(broken, WORDS_JSON);
         let lines = prepare(SCENE_JSON, &broken, &chunk_options()).unwrap_err();
         assert_eq!(lines[0], "the word timeline is not valid:");
         assert!(lines.iter().any(|l| l.starts_with("WS0109 ")), "{lines:#?}");
         assert!(lines.iter().any(|l| l.starts_with("WS0103 ")), "{lines:#?}");
+        assert!(
+            !lines.iter().any(|l| l.starts_with("the scene")),
+            "{lines:#?}"
+        );
+
+        // a timeline and a scene that are both wrong are both reported, in one go
+        let grey = SCENE_JSON.replace("\"#737b86\"", "\"grey\"");
+        assert_ne!(grey, SCENE_JSON);
+        let lines = prepare(&grey, &broken, &chunk_options()).unwrap_err();
+        let scene_at = lines
+            .iter()
+            .position(|l| l == "the scene is not valid:")
+            .expect("the scene's heading");
+        assert_eq!(lines[0], "the word timeline is not valid:");
+        assert!(
+            lines[1..scene_at].iter().all(|l| l.starts_with("WS")),
+            "{lines:#?}"
+        );
+        assert!(
+            lines[scene_at + 1..].iter().all(|l| l.starts_with("FS")),
+            "{lines:#?}"
+        );
+    }
+
+    #[test]
+    fn the_scene_is_loaded_strictly_before_the_chunks_are_put_in() {
+        // The plain JSON parser that puts the chunks in takes a repeated key once and says
+        // nothing. The strict loader has to see the scene first.
+        let twice = SCENE_JSON.replacen("\"fov\": 28", "\"fov\": 99, \"fov\": 28", 1);
+        assert_ne!(twice, SCENE_JSON);
+        let lines = prepare(&twice, WORDS_JSON, &chunk_options()).unwrap_err();
+        assert_eq!(lines[0], "the scene is not valid:");
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.starts_with("FS0002 ") && l.contains("fov")),
+            "{lines:#?}"
+        );
+        // the same for a key the loader does not know, inside the chunks that are replaced
+        let unknown = SCENE_JSON.replacen("\"chunks\": [", "\"chunks\": [ {\"wrods\": []},", 1);
+        assert_ne!(unknown, SCENE_JSON);
+        let lines = prepare(&unknown, WORDS_JSON, &chunk_options()).unwrap_err();
+        assert_eq!(lines[0], "the scene is not valid:");
+    }
+
+    #[test]
+    fn a_byte_order_mark_is_ignored_in_both_inputs() {
+        let scene = format!("\u{feff}{SCENE_JSON}");
+        let words = format!("\u{feff}{WORDS_JSON}");
+        let marked = prepare(&scene, &words, &chunk_options()).expect("both load");
+        let plain = prepare_bundled().unwrap();
+        assert_eq!(marked.scene_json, plain.scene_json);
+        assert_eq!((marked.words, marked.chunks), (plain.words, plain.chunks));
+    }
+
+    #[test]
+    fn the_chunk_list_in_the_scene_is_the_one_wordstamp_writes() {
+        let timeline = Timeline::from_json(WORDS_JSON).unwrap();
+        let chunks = wordstamp::chunk(&timeline, &chunk_options());
+        let scene: Value =
+            serde_json::from_str(&scene_with_captions(SCENE_JSON, &chunks).unwrap()).unwrap();
+        let written: Value = serde_json::from_str(&chunks.to_json()).unwrap();
+        assert_eq!(scene["captions"]["chunks"], written["chunks"]);
+        assert_eq!(written["chunks"].as_array().map(Vec::len), Some(6));
     }
 
     #[test]
@@ -791,8 +940,20 @@ mod tests {
         assert!(scene_with_captions("[1, 2", &chunks)
             .unwrap_err()
             .starts_with("the scene is not JSON"));
+        // a scene the loader refuses is reported by the loader, before anything is put in
         let lines = prepare("{}", WORDS_JSON, &chunk_options()).unwrap_err();
-        assert_eq!(lines[0], "the scene cannot take the captions:");
+        assert_eq!(lines[0], "the scene is not valid:");
+        // a valid scene without captions has nowhere to put them
+        let mut without: Value = serde_json::from_str(SCENE_JSON).unwrap();
+        without.as_object_mut().unwrap().remove("captions");
+        let lines = prepare(&without.to_string(), WORDS_JSON, &chunk_options()).unwrap_err();
+        assert_eq!(
+            lines,
+            [
+                "the scene cannot take the captions:",
+                "the scene has no captions block to put the chunks into"
+            ]
+        );
     }
 
     #[test]
@@ -828,18 +989,9 @@ mod tests {
             assert_eq!(problems.len(), 1, "{bad}: {problems:?}");
             assert!(problems[0].contains("ends in .mp4"), "{problems:?}");
         }
-        let problems = target_problems(Path::new("/"));
-        assert!(
-            problems.iter().any(|p| p.contains("expected a file name")),
-            "{problems:?}"
-        );
-        assert!(
-            problems.iter().any(|p| p.contains("it is a directory")),
-            "{problems:?}"
-        );
         assert_eq!(
-            target_problems(Path::new("/no/such/dir/demo.mp4")),
-            ["--out /no/such/dir/demo.mp4: the directory /no/such/dir does not exist"]
+            target_problems(Path::new("/")),
+            ["--out /: expected a file name"]
         );
         // a name with a separator or a `.` component at its end could never be renamed onto
         for bad in ["demo.mp4/", "demo.mp4/.", "/no/such/dir/demo.mp4/"] {
@@ -849,6 +1001,86 @@ mod tests {
                     "--out {bad}: the name ends like a directory; give the name of a file"
                 )]
             );
+        }
+        // what is on the disk is not a question of the name: a missing directory is found by
+        // `encode::check_target`
+        assert!(target_problems(Path::new("/no/such/dir/demo.mp4")).is_empty());
+        // a name that would break the line of a message is written out
+        assert_eq!(
+            target_problems(Path::new("a\nb.mkv")),
+            ["--out a\\u{000a}b.mkv: the demo is an MP4 file; give a name that ends in .mp4"]
+        );
+    }
+
+    #[test]
+    fn on_windows_a_name_with_a_colon_is_refused() {
+        for name in ["pipe:1.mp4", "out:dir/demo.mp4", "a/b:c/demo.mp4"] {
+            assert_eq!(
+                name_problems(Path::new(name), true),
+                [format!(
+                    "--out {name}: a file or directory name cannot contain a colon on Windows"
+                )]
+            );
+            // elsewhere a colon is a character like any other
+            assert!(name_problems(Path::new(name), false).is_empty(), "{name}");
+        }
+        assert!(name_problems(Path::new("out/demo.mp4"), true).is_empty());
+        assert_eq!(name_problems(Path::new("a:b.mkv"), true).len(), 2);
+    }
+
+    #[test]
+    fn a_lint_that_could_not_run_is_an_environment_problem_not_a_fault_in_aevk() {
+        let broken = lint_error(vidlint::Error::ToolOutput {
+            tool: "ffprobe".to_string(),
+            detail: "/opt/bin/ffprobe did not print what ffprobe prints: no JSON".to_string(),
+        });
+        assert_eq!(
+            (broken.exit_code(), broken.kind()),
+            (2, Some("environment"))
+        );
+        assert_eq!(
+            broken.to_string(),
+            "the lint stopped: /opt/bin/ffprobe did not print what ffprobe prints: no JSON; use another build of the program, or name one with --ffmpeg or --ffprobe"
+        );
+        let missing = lint_error(vidlint::Error::ToolMissing {
+            tools: vec!["ffprobe".to_string()],
+            detail: "cannot start /opt/a\nb/ffprobe: gone".to_string(),
+        });
+        assert_eq!(
+            (missing.exit_code(), missing.kind()),
+            (2, Some("environment"))
+        );
+        assert_eq!(
+            missing.to_string(),
+            "the lint could not run ffprobe: cannot start /opt/a\\u{000a}b/ffprobe: gone"
+        );
+        let slow = lint_error(vidlint::Error::Timeout {
+            tool: "ffmpeg".to_string(),
+            seconds: 7,
+        });
+        assert_eq!((slow.exit_code(), slow.kind()), (2, Some("environment")));
+        let unwritable = lint_error(vidlint::Error::Output("disk full".to_string()));
+        assert_eq!(
+            (unwritable.exit_code(), unwritable.kind()),
+            (2, Some("output"))
+        );
+        let unreadable = lint_error(vidlint::Error::Input {
+            path: "x.mp4".to_string(),
+            reason: "no such file".to_string(),
+        });
+        assert_eq!(
+            (unreadable.exit_code(), unreadable.kind()),
+            (2, Some("output"))
+        );
+        // only what aevk itself got wrong is an internal error
+        for own in [
+            vidlint::Error::Usage("bad argument".to_string()),
+            vidlint::Error::Profile(vec!["bad key".to_string(), "bad value".to_string()]),
+            vidlint::Error::Internal("oops".to_string()),
+        ] {
+            let error = lint_error(own);
+            assert_eq!((error.exit_code(), error.kind()), (3, Some("internal")));
+            assert!(!error.to_string().contains('\n'), "{error}");
         }
     }
 
@@ -879,11 +1111,19 @@ mod tests {
                 ..CheckOptions::default()
             },
         );
+        // with a width guard of three characters most words of the demo are too wide
+        let timeline = Timeline::from_json(WORDS_JSON).unwrap();
+        let narrow = ChunkOptions {
+            max_chars: 3,
+            ..chunk_options()
+        };
+        let warnings = wordstamp::chunk(&timeline, &narrow).warnings().to_vec();
+        assert!(!warnings.is_empty(), "words wider than the guard");
         let events = [
             Event::Captions {
                 words: 12,
                 chunks: 6,
-                warnings: vec!["WS0301 warning".to_string()],
+                warnings: warnings.clone(),
             },
             Event::Scene {
                 width: 1080,
@@ -915,10 +1155,39 @@ mod tests {
             keys.push(key);
         }
         assert_eq!(keys, ["captions", "scene", "layout", "encode", "output"]);
+        // a warning is a line of text for people and a diagnostic with its fields in JSON
+        assert!(
+            events[0]
+                .text()
+                .contains(&format!("\n          {}\n", warnings[0])),
+            "{}",
+            events[0].text()
+        );
+        let (_, captions) = events[0].json().unwrap();
+        assert_eq!(captions["warnings"][0], warnings[0].to_json());
+        assert_eq!(captions["warnings"][0]["severity"], "warning");
+        assert!(captions["warnings"][0]["code"]
+            .as_str()
+            .is_some_and(|c| c.starts_with("WS")));
+        // the scene facts in the order of the doctor and of `flatshade validate`
         assert_eq!(
             events[1].text(),
-            "scene     valid: 1080x1920, 30 fps, 6 s, 180 frames, 11 objects\n"
+            "scene     valid: 1080x1920, 6 s, 30 fps, 180 frames, 11 objects\n"
         );
+        // the lines of the layout step are the lines of `flatshade check`
+        let (Event::Layout(report), layout_text) = (&events[2], events[2].text()) else {
+            panic!("the third event is the layout");
+        };
+        assert!(
+            !report.findings.is_empty(),
+            "the small check finds something"
+        );
+        for finding in &report.findings {
+            assert!(
+                layout_text.contains(&format!("          {finding}\n")),
+                "{layout_text}"
+            );
+        }
         assert!(events[3].text().contains("The demo has no narration yet."));
         assert_eq!(events[4].text(), "wrote     demo.mp4 (7 bytes)\n");
         let announce = Event::Rendering {
@@ -929,6 +1198,57 @@ mod tests {
         assert_eq!(
             announce.text(),
             "render    1 frame on 1 thread, piped to ffmpeg as raw RGBA\n"
+        );
+    }
+
+    #[test]
+    fn measured_times_have_at_most_six_decimals_in_json() {
+        // six frames at 999/998 frames a second last 5.993993993993994 s
+        let fps = Fps::new(999, 998).unwrap();
+        let seconds = 6.0 / fps.as_f64();
+        assert_ne!(seconds, round6(seconds));
+        let (_, scene) = Event::Scene {
+            width: 180,
+            height: 320,
+            fps,
+            frames: 6,
+            seconds,
+            objects: 11,
+        }
+        .json()
+        .unwrap();
+        assert_eq!(scene["duration_s"].to_string(), "5.993994");
+        assert_eq!(round6(0.1 + 0.2).to_string(), "0.3");
+        assert_eq!(round6(6.0), 6.0);
+    }
+
+    #[test]
+    fn a_value_from_outside_cannot_add_a_line_to_the_text_report() {
+        let written = Event::Written {
+            path: PathBuf::from("a\nwrote     b.mp4"),
+            bytes: 7,
+        };
+        assert_eq!(
+            written.text(),
+            "wrote     a\\u{000a}wrote     b.mp4 (7 bytes)\n"
+        );
+        // the JSON report has the name as it is
+        let (_, output) = written.json().unwrap();
+        assert_eq!(output["path"], "a\nwrote     b.mp4");
+
+        let tool = |kind, version: &str, path: &str| Tool {
+            kind,
+            path: PathBuf::from(path),
+            source: env::Source::Explicit,
+            version: version.to_string(),
+        };
+        let tools = Event::Tools(Tools {
+            ffmpeg: tool(env::ToolKind::Ffmpeg, "6.1\u{1b}[2J", "/opt/a\rb/ffmpeg"),
+            ffprobe: tool(env::ToolKind::Ffprobe, "6.1", "/opt/ffprobe"),
+        });
+        assert_eq!(
+            tools.text(),
+            "tools     ffmpeg 6.1\\u{001b}[2J (/opt/a\\u{000d}b/ffmpeg, from --ffmpeg), ffprobe 6.1 (/opt/ffprobe, from --ffprobe)\n"
         );
     }
 }

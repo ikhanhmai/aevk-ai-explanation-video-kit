@@ -24,7 +24,8 @@ path = "src/main.rs"
 flatshade = { path = "../flatshade", version = "0.0.1", default-features = false, features = ["text", "bundled-fonts"] }
 # Word timelines and caption chunks, without its own command.
 wordstamp = { path = "../wordstamp", version = "0.0.1", default-features = false }
-vidlint = { path = "../vidlint", version = "0.0.1" }
+# The lint, and the lookup of ffmpeg and ffprobe, without its own command.
+vidlint = { path = "../vidlint", version = "0.0.1", default-features = false }
 lexopt = "0.3.2"
 serde_json = "1.0.154"
 sha2 = "0.10"

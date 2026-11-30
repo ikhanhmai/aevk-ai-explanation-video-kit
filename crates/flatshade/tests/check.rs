@@ -279,6 +279,208 @@ fn the_report_is_deterministic_and_serialises() {
     assert_eq!(json.to_string(), b.to_json().to_string());
 }
 
+/// The keys of a JSON object, sorted.
+fn keys(v: &serde_json::Value) -> Vec<&str> {
+    v.as_object().unwrap().keys().map(String::as_str).collect()
+}
+
+#[test]
+fn the_report_document_has_snake_case_keys_and_rounded_numbers() {
+    let report = check(&fixture("faults.json"), &CheckOptions::default());
+    let json = report.to_json();
+    assert_eq!(
+        keys(&json),
+        [
+            "entities", "errors", "findings", "margin", "ok", "persist", "samples", "size", "step",
+            "warnings"
+        ]
+    );
+    for entity in json["entities"].as_array().unwrap() {
+        assert_eq!(
+            keys(entity),
+            [
+                "id",
+                "kind",
+                "max_pixels",
+                "samples_drawn",
+                "samples_visible"
+            ]
+        );
+    }
+    for finding in json["findings"].as_array().unwrap() {
+        assert_eq!(
+            keys(finding),
+            [
+                "code", "detail", "entity", "from", "other", "pointer", "rule", "samples",
+                "severity", "to"
+            ]
+        );
+        assert!(["error", "warning"].contains(&finding["severity"].as_str().unwrap()));
+    }
+    // the last sample is at 19 * 0.1 s, which is not exactly 1.9: the document says 1.9
+    assert_ne!(report.findings[0].to, 1.9);
+    assert_eq!(json["findings"][0]["to"].to_string(), "1.9");
+    assert_eq!(json["step"].to_string(), "0.1");
+    let text = json.to_string();
+    assert!(
+        !text.contains("0000000") && !text.contains("9999999"),
+        "{text}"
+    );
+    // a step that is not a short decimal is rounded too
+    let thirds = check(
+        &fixture("faults.json"),
+        &CheckOptions {
+            step: 1.0 / 3.0,
+            persist: 1,
+            ..CheckOptions::default()
+        },
+    );
+    let json = thirds.to_json();
+    assert_eq!(json["step"].to_string(), "0.333333");
+    assert_eq!(json["findings"][0]["to"].to_string(), "1.666667");
+}
+
+#[test]
+fn a_finding_prints_as_the_line_of_the_check_command() {
+    let report = check(&fixture("faults.json"), &CheckOptions::default());
+    let lines: Vec<String> = report.findings.iter().map(|f| f.to_string()).collect();
+    assert_eq!(
+        lines[3],
+        "error   FS0502 hidden          buried: 73% hidden (259 of 969 px visible) (0 s to 1.9 s, 20 samples)"
+    );
+    assert_eq!(
+        lines[6],
+        "error   FS0505 overlap         on_captions x caption area: overlaps by 46 x 13 px (0 s to 1.9 s, 20 samples)"
+    );
+    assert_eq!(
+        lines[9],
+        "warning FS0507 text-over-arrow tag x good: the text box covers 160 px of the arrow (0 s to 1.9 s, 20 samples)"
+    );
+    assert!(lines.iter().all(|l| !l.contains('\n')));
+    // one sample is counted in the singular, and times carry no floating-point noise
+    let finding = flatshade::Finding {
+        rule: Rule::Margin,
+        entity: "note".to_string(),
+        other: None,
+        pointer: None,
+        from: 0.1 + 0.2,
+        to: 0.1 + 0.2,
+        samples: 1,
+        detail: "reaches 2.0 px into the 4 px margin".to_string(),
+    };
+    assert_eq!(
+        finding.to_string(),
+        "error   FS0504 margin          note: reaches 2.0 px into the 4 px margin (0.3 s to 0.3 s, 1 sample)"
+    );
+}
+
+/// `small.json` with its second caption chunk replaced.
+fn with_chunk(chunk: &str) -> flatshade::Scene {
+    let old = r#"{ "words": [{ "text": "lift", "start": 1.0 }], "end": 1.9 }"#;
+    let text = fixture_text("small.json");
+    assert!(text.contains(old));
+    parse(&text.replace(old, chunk))
+}
+
+#[test]
+fn a_caption_too_wide_for_the_frame_is_reported_however_briefly_it_is_shown() {
+    // on screen from 1.01 s to 1.09 s: between the samples at 1.0 s and 1.1 s
+    let blink = with_chunk(
+        r#"{ "words": [{ "text": "pneumonoultramicroscopic", "start": 1.01 }], "end": 1.09 }"#,
+    );
+    let report = check(&blink, &CheckOptions::default());
+    assert_eq!(summary(&report), [s("FS0503", "captions", "")]);
+    let finding = &report.findings[0];
+    assert_eq!(finding.pointer.as_deref(), Some("/captions/chunks/1"));
+    assert_eq!((finding.from, finding.to, finding.samples), (1.01, 1.09, 0));
+    assert_eq!(
+        finding.to_string(),
+        "error   FS0503 off-frame       captions: \"pneumonoultramicroscopic\" at /captions/chunks/1 reaches 39 px beyond the frame edge (1.01 s to 1.09 s, 0 samples)"
+    );
+    assert_eq!(
+        report.to_json()["findings"][0]["pointer"],
+        "/captions/chunks/1"
+    );
+    // the caption is never seen by the sweep, and still reported once, not twice
+    let captions = report.entities.iter().find(|e| e.id == "captions").unwrap();
+    assert_eq!(captions.kind, flatshade::EntityKind::Captions);
+
+    // one sample falls into its time: below the persistence of two, and reported all the same
+    let brief = with_chunk(
+        r#"{ "words": [{ "text": "pneumonoultramicroscopic", "start": 1.01 }], "end": 1.19 }"#,
+    );
+    let report = check(&brief, &CheckOptions::default());
+    assert_eq!(summary(&report), [s("FS0503", "captions", "")]);
+    assert_eq!(report.findings[0].samples, 1);
+
+    // shown for most of a second it is one finding, for the chunk, with the time it is on screen
+    let long = with_chunk(
+        r#"{ "words": [{ "text": "pneumono", "start": 1.0 }, { "text": "ultramicroscopic", "start": 1.2 }], "end": 2.5 }"#,
+    );
+    let report = check(&long, &CheckOptions::default());
+    assert_eq!(summary(&report), [s("FS0503", "captions", "")]);
+    let finding = &report.findings[0];
+    assert!(
+        finding
+            .detail
+            .starts_with("\"pneumono ultramicroscopic\" at /captions/chunks/1 reaches "),
+        "{}",
+        finding.detail
+    );
+    // the chunk ends after the scene does: its time on screen ends with the scene
+    assert_eq!((finding.from, finding.to, finding.samples), (1.0, 2.0, 10));
+
+    // the other chunk and the scene as it is are not complained about
+    assert_eq!(
+        summary(&check(&fixture("small.json"), &CheckOptions::default())),
+        []
+    );
+}
+
+#[test]
+fn a_caption_inside_the_frame_margin_is_reported_per_chunk() {
+    // this word is about 91 px wide in the 96 px frame: inside the frame, not inside a 5 px margin
+    let scene =
+        with_chunk(r#"{ "words": [{ "text": "hydraulicallyy", "start": 1.01 }], "end": 1.09 }"#);
+    assert_eq!(summary(&check(&scene, &CheckOptions::default())), []);
+    let report = check(
+        &scene,
+        &CheckOptions {
+            margin: Some(5.0),
+            ..CheckOptions::default()
+        },
+    );
+    let captions: Vec<_> = report
+        .findings
+        .iter()
+        .filter(|f| f.entity == "captions")
+        .collect();
+    assert_eq!(captions.len(), 1, "{:#?}", report.findings);
+    assert_eq!(captions[0].rule, Rule::Margin);
+    assert_eq!(captions[0].pointer.as_deref(), Some("/captions/chunks/1"));
+    assert!(
+        captions[0].detail.contains("into the 5 px margin"),
+        "{}",
+        captions[0].detail
+    );
+    // words that pop in larger than full size are measured at that size
+    let popping = fixture_text("small.json").replace(
+        r#""strokePx": 1, "y": 0.88"#,
+        r#""strokePx": 1, "y": 0.88, "pop": { "from": 2.5, "dur": 0.2 }"#,
+    );
+    let report = check(&parse(&popping), &CheckOptions::default());
+    assert_eq!(
+        summary(&report),
+        [s("FS0503", "captions", "")],
+        "{:#?}",
+        report.findings
+    );
+    assert_eq!(
+        report.findings[0].pointer.as_deref(),
+        Some("/captions/chunks/0")
+    );
+}
+
 #[test]
 fn checking_at_a_reduced_size_finds_the_same_faults() {
     let scene = fixture("faults.json");

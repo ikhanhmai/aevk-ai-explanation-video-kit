@@ -27,22 +27,36 @@
 //! # }
 //! ```
 //!
+//! To render every frame of a scene, [`render_in_order`] renders on several threads and hands the
+//! frames on in frame order; [`FrameRate`] says which time each frame shows.
+//!
 //! # Determinism
 //!
 //! Coverage and blending are integer arithmetic, trigonometry comes from the `libm` crate, and no
 //! state is kept between frames, so the same scene, time and options give the same bytes whatever
-//! the thread count or the order frames are rendered in. The tests prove this for one machine;
-//! equality across operating systems and processor families is the intent but is not yet tested.
+//! the thread count or the order frames are rendered in. The tests prove this on the machine they
+//! run on. Equality across operating systems and processor families is the intent; it has been
+//! compared for the example scene only.
 //!
 //! # Features
 //!
 //! - `text` (default): labels and captions. Without it a scene that contains text fails to load.
-//! - `bundled-fonts` (default): `FontSet::bundled`, which embeds Poppins 600 and 800.
+//! - `bundled-fonts` (default): `FontSet::bundled`, which embeds Poppins 600 and 800, and
+//!   `BUNDLED_FONT_LICENCE`, the licence those fonts come under.
 //! - `cli` (default): the `flatshade` command. The library does not need it.
+//!
+//! # A limit: `serde_json` with `arbitrary_precision`
+//!
+//! The loader does not work when the `arbitrary_precision` feature of `serde_json` is switched on
+//! anywhere in the same build. Cargo builds one `serde_json` for all crates of a program, and with
+//! that feature it hands numbers to the loader in a form the loader does not read: every number
+//! of a scene is then reported as FS0005, "found an object". Nothing in this crate switches the
+//! feature on.
 #![warn(missing_docs)]
 
 mod check;
 pub mod diag;
+mod escape;
 mod fonts;
 mod geom;
 mod json;
@@ -50,15 +64,36 @@ mod load;
 mod raster;
 mod render;
 mod scene;
+mod sequence;
 #[cfg(feature = "text")]
 mod text;
 
 pub use check::{check, CheckOptions, CheckReport, EntitySummary, Finding, Rule, Severity};
 pub use diag::Diagnostic;
+#[cfg(feature = "bundled-fonts")]
+pub use fonts::BUNDLED_FONT_LICENCE;
 pub use fonts::{FontError, FontSet};
 pub use load::{FORMAT, MAX_FACES, MAX_FRAME_SIDE};
 pub use render::{render_frame, Antialiasing, Entity, EntityKind, Frame, RenderOptions, Renderer};
 pub use scene::Scene;
+pub use sequence::{render_in_order, render_threads, FrameRate};
+
+/// The text of the example scene shipped with the crate, `scenes/hydraulic-press.json`: a
+/// hydraulic press in six seconds at 1080x1920 and 30 frames per second, with a label and
+/// captions.
+///
+/// It uses Poppins 600 and 800, so it loads with `FontSet::bundled` in a build with the `text`
+/// and `bundled-fonts` features:
+///
+/// ```
+/// # #[cfg(all(feature = "text", feature = "bundled-fonts"))] {
+/// use flatshade::{FontSet, Scene, EXAMPLE_SCENE};
+///
+/// let scene = Scene::from_json(EXAMPLE_SCENE, &FontSet::bundled()).expect("a valid scene");
+/// assert_eq!((scene.width(), scene.height(), scene.frame_count()), (1080, 1920, 180));
+/// # }
+/// ```
+pub const EXAMPLE_SCENE: &str = include_str!("../scenes/hydraulic-press.json");
 
 /// Compiles and runs the Rust example of the README as a documentation test.
 #[cfg(all(doctest, feature = "text", feature = "bundled-fonts"))]

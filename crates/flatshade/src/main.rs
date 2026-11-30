@@ -4,8 +4,8 @@
 //! environment problem; 3 internal error.
 
 use flatshade::{
-    check, Antialiasing, CheckOptions, Diagnostic, FontSet, Frame, RenderOptions, Renderer, Scene,
-    MAX_FRAME_SIDE,
+    check, render_in_order, Antialiasing, CheckOptions, Diagnostic, FontSet, Frame, FrameRate,
+    RenderOptions, Renderer, Scene, BUNDLED_FONT_LICENCE, MAX_FRAME_SIDE,
 };
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -13,7 +13,12 @@ use std::collections::BTreeMap;
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::{Condvar, Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard};
+
+// The library writes values into messages with the same rules; see the file.
+#[path = "escape.rs"]
+mod escape;
+use escape::{on_one_line, quoted};
 
 const HELP: &str = "\
 flatshade: declarative scenes to flat-shaded animation frames, on the CPU
@@ -33,6 +38,7 @@ Options for every command:
                     read from the file. Poppins 600 and 800 are built in.
   -h, --help        Print help and do nothing else
   -V, --version     Print the version
+  --licences        Print the licence of the built-in fonts
   --                End of options: what follows is the scene file, even if
                     its name starts with a dash
 
@@ -66,10 +72,12 @@ flatshade still <scene.json> --at <t[,t...]> --out <path> [options]
 Writes one PNG per time. Times are seconds inside the scene.
 
   --at <t[,t...]>        Times in seconds (required)
-  --out <path>           A directory, or a .png file when one time is given
-                         (required). Files in a directory are named
-                         still_<seconds>.png with three decimals, so times
-                         must differ by at least 0.001 s.
+  -o, --out <path>       A directory, or a .png file when one time is given
+                         (required). A directory is created when it is
+                         missing; the directory of a .png file must exist.
+                         Files in a directory are named still_<seconds>.png
+                         with three decimals, so times must differ by at
+                         least 0.001 s.
 ";
 
 const HELP_RENDER: &str = "\
@@ -78,7 +86,7 @@ flatshade render <scene.json> (--out <dir> | --raw) [options]
 Renders every frame of the scene. Frames are rendered in parallel and written
 in order. No video is encoded here: pipe --raw into an encoder.
 
-  --out <dir>            Write frame_000000.png, frame_000001.png, ...
+  -o, --out <dir>        Write frame_000000.png, frame_000001.png, ...
   --raw                  Write raw RGBA frames (width * height * 4 bytes each)
                          to standard output; the summary goes to standard error
   --fps <n|n/d>          Frame rate (default: the scene's own), e.g. 30,
@@ -103,7 +111,8 @@ flatshade check <scene.json> [options]
 Experimental. Renders the scene at regular steps and reads the entity-id buffer
 for layout faults: an arrow mostly hidden, a label, arrow or caption beyond the
 frame or inside its margin, a label over another label or over the caption
-area, an entity that never owns a pixel. Exit code 1 when an error is found.
+area, an entity that never owns a pixel. Every caption chunk is measured once,
+however briefly it is shown. Exit code 1 when an error is found.
 
   --step <seconds>       Time between samples (default 0.1)
   --margin <pixels>      Frame margin (default 2% of the shorter side)
@@ -115,8 +124,14 @@ area, an entity that never owns a pixel. Exit code 1 when an error is found.
 
 /// Why a command stopped early.
 enum Failure {
-    /// Bad command line or environment: exit code 2.
+    /// Bad or missing arguments: exit code 2, followed by a pointer to the help.
     Usage(String),
+    /// A file the user named cannot be read, or is not what the command takes: exit code 2.
+    Input(String),
+    /// A result cannot be written: exit code 2.
+    Output(String),
+    /// Something that cannot happen did: exit code 3.
+    Internal(String),
     /// The scene did not load: exit code 1.
     Scene(Vec<Diagnostic>),
 }
@@ -150,6 +165,7 @@ impl Args {
     fn parse(raw: &[String], specs: &[Spec]) -> Result<Args, Failure> {
         let known: Vec<(&'static str, bool)> =
             specs.iter().flat_map(|s| s.iter().copied()).collect();
+        let takes_out = known.iter().any(|(k, _)| *k == "out");
         let mut args = Args {
             scene: None,
             values: BTreeMap::new(),
@@ -165,15 +181,23 @@ impl Args {
                 options_ended = true;
                 continue;
             }
-            let Some(body) = a.strip_prefix("--").filter(|_| !options_ended) else {
+            // `-o` is the short form of `--out`, as `-o <value>` or `-o=<value>`
+            let short_out = (takes_out && !options_ended)
+                .then(|| a.strip_prefix("-o"))
+                .flatten()
+                .filter(|rest| rest.is_empty() || rest.starts_with('='))
+                .map(|rest| format!("out{rest}"));
+            let long = a.strip_prefix("--").filter(|_| !options_ended);
+            let Some(body) = short_out.as_deref().or(long) else {
                 if a.starts_with('-') && a.len() > 1 && !options_ended {
-                    return Err(Failure::Usage(format!(
+                    return Err(usage(format!(
                         "unknown option {a}; to name a file that starts with a dash, write ./{a} or put it after --"
                     )));
                 }
                 if args.scene.is_some() {
-                    return Err(Failure::Usage(format!(
-                        "unexpected argument {a:?}: give exactly one scene file"
+                    return Err(usage(format!(
+                        "unexpected argument {}: give exactly one scene file",
+                        quoted(a, None)
                     )));
                 }
                 args.scene = Some(a.clone());
@@ -185,14 +209,14 @@ impl Args {
             };
             let Some(&(key, takes_value)) = known.iter().find(|(k, _)| *k == name) else {
                 let names: Vec<String> = known.iter().map(|(k, _)| format!("--{k}")).collect();
-                return Err(Failure::Usage(format!(
+                return Err(usage(format!(
                     "unknown option --{name}; this command takes {}",
                     names.join(", ")
                 )));
             };
             if !takes_value {
                 if inline.is_some() {
-                    return Err(Failure::Usage(format!("--{key} takes no value")));
+                    return Err(usage(format!("--{key} takes no value")));
                 }
                 if !args.flags.contains(&key) {
                     args.flags.push(key);
@@ -204,12 +228,20 @@ impl Args {
                 None => {
                     let v = raw
                         .get(i)
-                        .ok_or_else(|| Failure::Usage(format!("--{key} needs a value")))?;
+                        .ok_or_else(|| usage(format!("--{key} needs a value")))?;
                     i += 1;
                     v.clone()
                 }
             };
             args.values.entry(key).or_default().push(value);
+        }
+        // only --font may be repeated; said here, before anything else can go wrong
+        if let Some((key, _)) = args
+            .values
+            .iter()
+            .find(|(key, values)| **key != "font" && values.len() > 1)
+        {
+            return Err(usage(format!("--{key} given more than once")));
         }
         Ok(args)
     }
@@ -223,7 +255,7 @@ impl Args {
         match self.values.get(key).map(|v| v.as_slice()) {
             None => Ok(None),
             Some([v]) => Ok(Some(v.as_str())),
-            Some(_) => Err(Failure::Usage(format!("--{key} given more than once"))),
+            Some(_) => Err(usage(format!("--{key} given more than once"))),
         }
     }
 
@@ -233,7 +265,10 @@ impl Args {
         };
         match v.parse::<f64>() {
             Ok(x) if x.is_finite() && x >= lo && x <= hi => Ok(Some(x)),
-            _ => Err(Failure::Usage(format!("--{key} {v:?}: expected {what}"))),
+            _ => Err(usage(format!(
+                "--{key} {}: expected {what}",
+                quoted(v, None)
+            ))),
         }
     }
 
@@ -243,8 +278,9 @@ impl Args {
         };
         match v.parse::<u64>() {
             Ok(x) if x >= lo && x <= hi => Ok(Some(x)),
-            _ => Err(Failure::Usage(format!(
-                "--{key} {v:?}: expected a whole number from {lo} to {hi}"
+            _ => Err(usage(format!(
+                "--{key} {}: expected a whole number from {lo} to {hi}",
+                quoted(v, None)
             ))),
         }
     }
@@ -252,6 +288,24 @@ impl Args {
 
 fn usage(msg: impl Into<String>) -> Failure {
     Failure::Usage(msg.into())
+}
+
+fn input(msg: impl Into<String>) -> Failure {
+    Failure::Input(msg.into())
+}
+
+fn output(msg: impl Into<String>) -> Failure {
+    Failure::Output(msg.into())
+}
+
+/// A measured value for a document: rounded to six decimals.
+fn round6(x: f64) -> f64 {
+    let r = (x * 1e6).round() / 1e6;
+    if r.is_finite() {
+        r + 0.0
+    } else {
+        x
+    }
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -265,14 +319,14 @@ fn load_scene(args: &Args) -> Result<(String, Scene), Failure> {
         .clone()
         .ok_or_else(|| usage("no scene file given"))?;
     let text =
-        std::fs::read_to_string(&path).map_err(|e| usage(format!("cannot read {path}: {e}")))?;
+        std::fs::read_to_string(&path).map_err(|e| input(format!("cannot read {path}: {e}")))?;
     let mut fonts = FontSet::bundled();
     for file in args.values.get("font").into_iter().flatten() {
         let data =
-            std::fs::read(file).map_err(|e| usage(format!("cannot read font {file}: {e}")))?;
+            std::fs::read(file).map_err(|e| input(format!("cannot read font {file}: {e}")))?;
         fonts
             .add_file(data)
-            .map_err(|e| usage(format!("cannot use font {file}: {e}")))?;
+            .map_err(|e| input(format!("cannot use font {file}: {e}")))?;
     }
     let scene = Scene::from_json(&text, &fonts).map_err(Failure::Scene)?;
     Ok((path, scene))
@@ -283,7 +337,12 @@ fn render_options(args: &Args, scene: &Scene) -> Result<RenderOptions, Failure> 
     let antialiasing = match args.one("aa")? {
         None | Some("full") => Antialiasing::Full,
         Some("adaptive") => Antialiasing::Adaptive,
-        Some(other) => return Err(usage(format!("--aa {other:?}: expected full or adaptive"))),
+        Some(other) => {
+            return Err(usage(format!(
+                "--aa {}: expected full or adaptive",
+                quoted(other, None)
+            )))
+        }
     };
     let samples = args.integer("samples", 1, 4)?.unwrap_or(4) as u8;
     Ok(RenderOptions {
@@ -310,7 +369,8 @@ fn size_option(args: &Args, scene: &Scene) -> Result<Option<(u32, u32)>, Failure
                     Ok(Some((w, h)))
                 }
                 _ => Err(usage(format!(
-                    "--size {s:?}: expected WIDTHxHEIGHT with both from 1 to {max}"
+                    "--size {}: expected WIDTHxHEIGHT with both from 1 to {max}",
+                    quoted(s, None)
                 ))),
             }
         }
@@ -329,21 +389,23 @@ fn size_option(args: &Args, scene: &Scene) -> Result<Option<(u32, u32)>, Failure
     }
 }
 
-/// A frame rate as numerator and denominator: frame `i` shows the time `i * den / num`.
-fn fps_option(args: &Args, scene: &Scene) -> Result<(f64, f64), Failure> {
+/// `--fps` as a frame rate; without the option, the scene's own.
+fn fps_option(args: &Args, scene: &Scene) -> Result<FrameRate, Failure> {
     let Some(v) = args.one("fps")? else {
-        return Ok((scene.fps(), 1.0));
+        return Ok(FrameRate::of(scene));
     };
     let parsed = match v.split_once('/') {
         Some((n, d)) => n.parse::<f64>().ok().zip(d.parse::<f64>().ok()),
         None => v.parse::<f64>().ok().map(|n| (n, 1.0)),
     };
-    match parsed {
-        Some((n, d)) if n > 0.0 && d > 0.0 && n / d <= 240.0 && (n / d).is_finite() => Ok((n, d)),
-        _ => Err(usage(format!(
-            "--fps {v:?}: expected a frame rate above 0 and at most 240, such as 30, 29.97 or 30000/1001"
-        ))),
-    }
+    parsed
+        .and_then(|(n, d)| FrameRate::new(n, d))
+        .ok_or_else(|| {
+            usage(format!(
+                "--fps {}: expected a frame rate above 0 and at most 240, such as 30, 29.97 or 30000/1001, written with numbers of at most 1e15",
+                quoted(v, None)
+            ))
+        })
 }
 
 fn threads_option(args: &Args) -> Result<usize, Failure> {
@@ -353,136 +415,57 @@ fn threads_option(args: &Args) -> Result<usize, Failure> {
     }
 }
 
-fn png_bytes(frame: &Frame) -> Result<Vec<u8>, String> {
+/// The frame as a PNG file. Encoding into memory has no way to fail short of a bug.
+fn png_bytes(frame: &Frame) -> Result<Vec<u8>, Failure> {
+    let failed = |e: png::EncodingError| Failure::Internal(format!("cannot encode a PNG: {e}"));
     let mut out = Vec::new();
     let mut enc = png::Encoder::new(&mut out, frame.width, frame.height);
     enc.set_color(png::ColorType::Rgba);
     enc.set_depth(png::BitDepth::Eight);
-    let mut writer = enc.write_header().map_err(|e| e.to_string())?;
-    writer
-        .write_image_data(&frame.rgba)
-        .map_err(|e| e.to_string())?;
-    writer.finish().map_err(|e| e.to_string())?;
+    let mut writer = enc.write_header().map_err(failed)?;
+    writer.write_image_data(&frame.rgba).map_err(failed)?;
+    writer.finish().map_err(failed)?;
     Ok(out)
 }
 
+/// Why nothing can be written at `path`, when the reason is its directory: it does not exist, or
+/// it is not a directory. Found before any frame is rendered.
+fn directory_problem(path: &Path) -> Option<String> {
+    let dir = path.parent().filter(|d| !d.as_os_str().is_empty())?;
+    let reason = match std::fs::metadata(dir) {
+        Ok(meta) if meta.is_dir() => return None,
+        Ok(_) => format!("{} is not a directory", dir.display()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            format!("the directory {} does not exist", dir.display())
+        }
+        // anything else is left to the write itself to report
+        Err(_) => return None,
+    };
+    Some(format!("cannot write {}: {reason}", path.display()))
+}
+
 /// Writes to a temporary name beside `path`, then renames it into place.
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), Failure> {
     let name = path
         .file_name()
-        .ok_or_else(|| format!("{} is not a file path", path.display()))?
+        .ok_or_else(|| output(format!("{} is not a file path", path.display())))?
         .to_string_lossy();
     let tmp = path.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
     let result = std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, path));
     if result.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
-    result.map_err(|e| format!("cannot write {}: {e}", path.display()))
-}
-
-struct Queue<T> {
-    next: usize,
-    written: usize,
-    done: BTreeMap<usize, T>,
-    stop: bool,
-    failed: bool,
+    result.map_err(|e| output(format!("cannot write {}: {e}", path.display())))
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Marks the queue as failed if a worker unwinds, so the writer does not wait for it for ever.
-struct PanicGuard<'a, T> {
-    state: &'a Mutex<Queue<T>>,
-    cv: &'a Condvar,
-}
-
-impl<T> Drop for PanicGuard<'_, T> {
-    fn drop(&mut self) {
-        if std::thread::panicking() {
-            lock(self.state).failed = true;
-            self.cv.notify_all();
-        }
-    }
-}
-
-/// Runs `work` for the frames `0..n` on `threads` threads and hands the results to `sink` in frame
-/// order. At most a few frames per thread are in flight, so memory stays bounded.
-fn in_order<T: Send>(
-    n: usize,
-    threads: usize,
-    work: &(dyn Fn(&mut Renderer, &mut Frame, usize) -> T + Sync),
-    sink: &mut dyn FnMut(usize, T) -> Result<(), String>,
-) -> Result<(), String> {
-    let window = threads * 2;
-    let state = Mutex::new(Queue {
-        next: 0,
-        written: 0,
-        done: BTreeMap::new(),
-        stop: false,
-        failed: false,
-    });
-    let cv = Condvar::new();
-    let mut result = Ok(());
-    std::thread::scope(|scope| {
-        for _ in 0..threads.min(n.max(1)) {
-            scope.spawn(|| {
-                let _guard = PanicGuard {
-                    state: &state,
-                    cv: &cv,
-                };
-                let mut renderer = Renderer::new();
-                let mut frame = Frame::default();
-                loop {
-                    let k = {
-                        let mut q = lock(&state);
-                        while !q.stop && q.next < n && q.next >= q.written + window {
-                            q = cv.wait(q).unwrap_or_else(|e| e.into_inner());
-                        }
-                        if q.stop || q.next >= n {
-                            break;
-                        }
-                        q.next += 1;
-                        q.next - 1
-                    };
-                    let out = work(&mut renderer, &mut frame, k);
-                    lock(&state).done.insert(k, out);
-                    cv.notify_all();
-                }
-            });
-        }
-        for k in 0..n {
-            let item = {
-                let mut q = lock(&state);
-                loop {
-                    if let Some(item) = q.done.remove(&k) {
-                        break Some(item);
-                    }
-                    if q.failed {
-                        break None;
-                    }
-                    q = cv.wait(q).unwrap_or_else(|e| e.into_inner());
-                }
-            };
-            // a worker panicked: stop here; the scope re-raises its panic
-            let Some(item) = item else { break };
-            if let Err(e) = sink(k, item) {
-                result = Err(e);
-                break;
-            }
-            lock(&state).written = k + 1;
-            cv.notify_all();
-        }
-        lock(&state).stop = true;
-        cv.notify_all();
-    });
-    result
-}
-
 fn scene_summary(path: &str, scene: &Scene) -> (String, Value) {
     let text = format!(
-        "{path}: {}x{}, {} s, {} fps, {} frames, {} objects",
+        "{}: {}x{}, {} s, {} fps, {} frames, {} objects",
+        on_one_line(path),
         scene.width(),
         scene.height(),
         scene.duration(),
@@ -494,8 +477,8 @@ fn scene_summary(path: &str, scene: &Scene) -> (String, Value) {
         "path": path,
         "width": scene.width(),
         "height": scene.height(),
-        "duration": scene.duration(),
-        "fps": scene.fps(),
+        "duration": round6(scene.duration()),
+        "fps": round6(scene.fps()),
         "frames": scene.frame_count(),
         "objects": scene.object_ids().len(),
     });
@@ -530,7 +513,8 @@ fn cmd_still(raw: &[String]) -> Result<Done, Failure> {
             Ok(t) if t >= 0.0 && t <= scene.duration() => times.push(t + 0.0),
             _ => {
                 return Err(usage(format!(
-                    "--at {part:?}: expected a time from 0 to {} seconds",
+                    "--at {}: expected a time from 0 to {} seconds",
+                    quoted(part, None),
                     scene.duration()
                 )))
             }
@@ -554,9 +538,13 @@ fn cmd_still(raw: &[String]) -> Result<Done, Failure> {
             )));
         }
     }
-    if !single {
+    if single {
+        if let Some(problem) = directory_problem(&out_path) {
+            return Err(output(problem));
+        }
+    } else {
         std::fs::create_dir_all(&out_path)
-            .map_err(|e| usage(format!("cannot create directory {out}: {e}")))?;
+            .map_err(|e| output(format!("cannot create directory {out}: {e}")))?;
     }
     let mut renderer = Renderer::new();
     let mut frame = Frame::default();
@@ -568,18 +556,17 @@ fn cmd_still(raw: &[String]) -> Result<Done, Failure> {
         } else {
             out_path.join(name)
         };
-        let bytes = png_bytes(&frame).map_err(Failure::Usage)?;
-        write_atomic(&path, &bytes).map_err(Failure::Usage)?;
+        write_atomic(&path, &png_bytes(&frame)?)?;
         let sha = hex(&Sha256::digest(&frame.rgba));
         text += &format!(
             "{}  t={t}  {}x{}  sha256 {sha}\n",
-            path.display(),
+            on_one_line(&path.display().to_string()),
             frame.width,
             frame.height
         );
         items.push(json!({
             "path": path.display().to_string(),
-            "t": t,
+            "t": round6(t),
             "width": frame.width,
             "height": frame.height,
             "sha256": sha,
@@ -625,15 +612,14 @@ fn cmd_render(raw: &[String]) -> Result<Done, Failure> {
     let threads = threads_option(&args)?;
     let (_, scene) = load_scene(&args)?;
     let opts = render_options(&args, &scene)?;
-    let (num, den) = fps_option(&args, &scene)?;
-    let n = scene.frame_count_at(num / den);
-    let time_of = |i: usize| i as f64 * den / num;
+    let rate = fps_option(&args, &scene)?;
+    let n = rate.frame_count(&scene);
     let (w, h) = opts.size.unwrap_or((scene.width(), scene.height()));
     let summary = json!({
         "frames": n,
         "width": w,
         "height": h,
-        "fps": num / den,
+        "fps": round6(rate.fps()),
         "threads": threads,
     });
     if raw_mode {
@@ -644,28 +630,30 @@ fn cmd_render(raw: &[String]) -> Result<Done, Failure> {
             ));
         }
         let mut stdout = stdout.lock();
+        let failed =
+            |e: std::io::Error| output(format!("cannot write frames to standard output: {e}"));
         // Written buffers go back to the workers, so that a frame costs no fresh allocation.
         let spare: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
-        let work = |r: &mut Renderer, frame: &mut Frame, i: usize| {
-            r.render(&scene, time_of(i), &opts, frame);
-            let next = lock(&spare).pop().unwrap_or_default();
-            std::mem::replace(&mut frame.rgba, next)
-        };
-        in_order(n, threads, &work, &mut |_, rgba: Vec<u8>| {
-            let written = stdout
-                .write_all(&rgba)
-                .map_err(|e| format!("cannot write frames to standard output: {e}"));
-            lock(&spare).push(rgba);
-            written
-        })
-        .map_err(Failure::Usage)?;
-        stdout
-            .flush()
-            .map_err(|e| usage(format!("cannot write frames to standard output: {e}")))?;
+        render_in_order(
+            &scene,
+            &opts,
+            rate,
+            threads,
+            |_, frame| {
+                let next = lock(&spare).pop().unwrap_or_default();
+                std::mem::replace(&mut frame.rgba, next)
+            },
+            |_, rgba: Vec<u8>| {
+                let written = stdout.write_all(&rgba).map_err(failed);
+                lock(&spare).push(rgba);
+                written
+            },
+        )?;
+        stdout.flush().map_err(failed)?;
         return Ok(Done {
             text: format!(
                 "{n} frames of {w}x{h} RGBA at {} fps written to standard output\n",
-                num / den
+                rate.fps()
             ),
             json: json!({ "render": summary, "output": "stdout" }),
             code: 0,
@@ -673,26 +661,28 @@ fn cmd_render(raw: &[String]) -> Result<Done, Failure> {
     }
     let dir = PathBuf::from(out.unwrap_or_default());
     std::fs::create_dir_all(&dir)
-        .map_err(|e| usage(format!("cannot create directory {}: {e}", dir.display())))?;
+        .map_err(|e| output(format!("cannot create directory {}: {e}", dir.display())))?;
     if let Some(name) = stale_frame(&dir, n) {
-        return Err(usage(format!(
+        return Err(output(format!(
             "{} already holds {name} from a longer render; remove the old frames or choose another directory",
             dir.display()
         )));
     }
-    let work = |r: &mut Renderer, frame: &mut Frame, i: usize| {
-        r.render(&scene, time_of(i), &opts, frame);
-        png_bytes(frame)
-    };
-    in_order(n, threads, &work, &mut |i, png: Result<Vec<u8>, String>| {
-        write_atomic(&dir.join(format!("frame_{i:06}.png")), &png?)
-    })
-    .map_err(Failure::Usage)?;
+    render_in_order(
+        &scene,
+        &opts,
+        rate,
+        threads,
+        |_, frame| png_bytes(frame),
+        |i, png: Result<Vec<u8>, Failure>| {
+            write_atomic(&dir.join(format!("frame_{i:06}.png")), &png?)
+        },
+    )?;
     Ok(Done {
         text: format!(
             "{n} frames of {w}x{h} at {} fps written to {} (frame_000000.png to frame_{:06}.png)\n",
-            num / den,
-            dir.display(),
+            rate.fps(),
+            on_one_line(&dir.display().to_string()),
             n - 1
         ),
         json: json!({ "render": summary, "output": dir.display().to_string() }),
@@ -706,18 +696,19 @@ fn cmd_hash(raw: &[String]) -> Result<Done, Failure> {
     let threads = threads_option(&args)?;
     let (_, scene) = load_scene(&args)?;
     let opts = render_options(&args, &scene)?;
-    let (num, den) = fps_option(&args, &scene)?;
-    let n = scene.frame_count_at(num / den);
-    let work = |r: &mut Renderer, frame: &mut Frame, i: usize| -> [u8; 32] {
-        r.render(&scene, i as f64 * den / num, &opts, frame);
-        Sha256::digest(&frame.rgba).into()
-    };
-    let mut hashes: Vec<[u8; 32]> = Vec::with_capacity(n);
-    in_order(n, threads, &work, &mut |_, h| {
-        hashes.push(h);
-        Ok(())
-    })
-    .map_err(Failure::Usage)?;
+    let rate = fps_option(&args, &scene)?;
+    let mut hashes: Vec<[u8; 32]> = Vec::with_capacity(rate.frame_count(&scene));
+    render_in_order(
+        &scene,
+        &opts,
+        rate,
+        threads,
+        |_, frame| -> [u8; 32] { Sha256::digest(&frame.rgba).into() },
+        |_, h| -> Result<(), Failure> {
+            hashes.push(h);
+            Ok(())
+        },
+    )?;
     let mut all = Sha256::new();
     let mut text = String::new();
     for (i, h) in hashes.iter().enumerate() {
@@ -732,7 +723,7 @@ fn cmd_hash(raw: &[String]) -> Result<Done, Failure> {
         json: json!({
             "width": w,
             "height": h,
-            "fps": num / den,
+            "fps": round6(rate.fps()),
             "frames": hashes.iter().map(|h| hex(h)).collect::<Vec<_>>(),
             "digest": digest,
         }),
@@ -771,22 +762,8 @@ fn cmd_check(raw: &[String]) -> Result<Done, Failure> {
     };
     let report = check(&scene, &opts);
     let mut text = String::new();
-    for f in &report.findings {
-        let who = match &f.other {
-            Some(other) => format!("{} x {other}", f.entity),
-            None => f.entity.clone(),
-        };
-        text += &format!(
-            "{:<7} {} {:<15} {who}: {} ({} s to {} s, {} sample{})\n",
-            f.rule.severity().name(),
-            f.rule.code(),
-            f.rule.name(),
-            f.detail,
-            seconds(f.from),
-            seconds(f.to),
-            f.samples,
-            if f.samples == 1 { "" } else { "s" }
-        );
+    for finding in &report.findings {
+        text += &format!("{finding}\n");
     }
     let (errors, warnings) = (report.errors(), report.warnings());
     text += &format!(
@@ -808,19 +785,92 @@ fn cmd_check(raw: &[String]) -> Result<Done, Failure> {
     })
 }
 
-/// A time in seconds without floating-point noise such as 0.30000000000000004.
-fn seconds(t: f64) -> String {
-    let s = format!("{t:.4}");
-    let s = s.trim_end_matches('0').trim_end_matches('.');
-    if s.is_empty() {
-        "0".to_string()
-    } else {
-        s.to_string()
+const COMMANDS: [&str; 5] = ["validate", "still", "render", "hash", "check"];
+
+/// What the command line asks for, as far as that is needed to report any outcome.
+struct Call {
+    /// The command, when it is one of [`COMMANDS`].
+    command: Option<&'static str>,
+    /// `--json` was given: print one document instead of text.
+    as_json: bool,
+    /// `render --raw` owns standard output: its report goes to standard error.
+    to_stderr: bool,
+}
+
+impl Call {
+    fn of(raw: &[String]) -> Call {
+        // what follows a bare `--` is a file name, whatever it looks like
+        let options = &raw[..raw.iter().position(|a| a == "--").unwrap_or(raw.len())];
+        let command = raw
+            .first()
+            .and_then(|a| COMMANDS.iter().find(|c| *c == a))
+            .copied();
+        Call {
+            command,
+            as_json: options.iter().any(|a| a == "--json"),
+            to_stderr: command == Some("render") && options.iter().any(|a| a == "--raw"),
+        }
+    }
+
+    /// The document of this call: `body` with `command`, `ok` and `exit_code` added.
+    fn document(&self, code: u8, body: Value) -> String {
+        let mut map = match body {
+            Value::Object(map) => map,
+            _ => serde_json::Map::new(),
+        };
+        map.insert("command".to_string(), json!(self.command));
+        map.insert("ok".to_string(), json!(code == 0));
+        map.insert("exit_code".to_string(), json!(code));
+        format!("{:#}\n", Value::Object(map))
+    }
+
+    /// The last line after a usage error: where the help is.
+    fn hint(&self) -> String {
+        match self.command {
+            Some(command) => format!("Try 'flatshade {command} --help'."),
+            None => "Try 'flatshade --help'.".to_string(),
+        }
+    }
+
+    /// What a command that could not do its work reports: the exit code (2, or 3 for an internal
+    /// error), the lines for standard error, and with `--json` the document. The message is on
+    /// one line, followed by the hint line when the mistake is in the arguments. When the
+    /// document itself goes to standard error it is the only thing printed there, so there are
+    /// no lines then.
+    fn failure(&self, kind: &str, message: &str) -> (u8, String, Option<String>) {
+        let code = if kind == "internal" { 3 } else { 2 };
+        let mut lines = String::new();
+        if !(self.as_json && self.to_stderr) {
+            lines = format!("flatshade: {}\n", on_one_line(message));
+            if kind == "usage" {
+                lines += &self.hint();
+                lines.push('\n');
+            }
+        }
+        let document = self.as_json.then(|| {
+            let body = json!({ "error": { "kind": kind, "message": message } });
+            self.document(code, body)
+        });
+        (code, lines, document)
+    }
+
+    /// Reports that the command could not do its work, as [`Call::failure`] says, and returns the
+    /// exit code.
+    fn fail(&self, kind: &str, message: &str) -> u8 {
+        let (code, lines, document) = self.failure(kind, message);
+        // nothing more can be done when standard error cannot be written either
+        let _ = std::io::stderr().lock().write_all(lines.as_bytes());
+        if let Some(document) = document {
+            emit(&document, self.to_stderr);
+        }
+        code
     }
 }
 
-/// Runs the command line and returns the process exit code.
-fn run() -> u8 {
+const INTERNAL_ERROR: &str = "internal error; this is a bug, please report it";
+
+/// The raw arguments as text, and the first one that is not Unicode, if any.
+fn arguments() -> (Vec<String>, Option<String>) {
     // `std::env::args` panics on an argument that is not Unicode; read the raw arguments instead
     let mut raw: Vec<String> = Vec::new();
     let mut not_unicode: Option<String> = None;
@@ -832,8 +882,12 @@ fn run() -> u8 {
             }
         }
     }
+    (raw, not_unicode)
+}
+
+/// Runs the command line and returns the process exit code.
+fn run(raw: &[String], not_unicode: Option<&str>, call: &Call) -> u8 {
     let command = raw.first().map(String::as_str).unwrap_or("");
-    // what follows a bare `--` is a file name, whatever it looks like
     let options = &raw[..raw.iter().position(|a| a == "--").unwrap_or(raw.len())];
     let wants_help = options.iter().any(|a| a == "--help" || a == "-h");
     let help = match command {
@@ -850,11 +904,14 @@ fn run() -> u8 {
     if options.iter().any(|a| a == "--version" || a == "-V") {
         return emit(&format!("flatshade {}\n", env!("CARGO_PKG_VERSION")), false);
     }
-    let as_json = options.iter().any(|a| a == "--json");
+    if options.iter().any(|a| a == "--licences") {
+        return emit(&format!("{LICENCES}{BUNDLED_FONT_LICENCE}"), false);
+    }
     let rest = raw.get(1..).unwrap_or(&[]);
-    let result = if let Some(bad) = &not_unicode {
+    let result = if let Some(bad) = not_unicode {
         Err(usage(format!(
-            "the argument {bad:?} is not valid Unicode; flatshade reads file names and options as UTF-8 text"
+            "the argument {} is not valid Unicode; flatshade reads file names and options as UTF-8 text",
+            quoted(bad, None)
         )))
     } else {
         match command {
@@ -864,36 +921,33 @@ fn run() -> u8 {
             "hash" => cmd_hash(rest),
             "check" => cmd_check(rest),
             "" => Err(usage("no command given")),
-            other => Err(usage(format!("unknown command {other:?}"))),
+            option if option.starts_with('-') => Err(usage(format!(
+                "no command given before {}: the command comes first, as in flatshade validate scene.json",
+                quoted(option, None)
+            ))),
+            other => Err(usage(format!(
+                "unknown command {}: expected validate, still, render, check or hash",
+                quoted(other, None)
+            ))),
         }
-    };
-    // `render --raw` owns standard output: its report goes to standard error
-    let to_stderr = command == "render" && options.iter().any(|a| a == "--raw");
-    let with = |ok: bool, mut body: Value| {
-        if let Some(map) = body.as_object_mut() {
-            map.insert("command".to_string(), json!(command));
-            map.insert("ok".to_string(), json!(ok));
-        }
-        format!("{body:#}\n")
     };
     match result {
         Ok(done) => {
-            let text = if as_json {
-                with(done.code == 0, done.json)
+            let text = if call.as_json {
+                call.document(done.code, done.json)
             } else {
                 done.text
             };
-            let wrote = emit(&text, to_stderr);
-            if wrote != 0 {
-                wrote
-            } else {
-                done.code
+            match emit(&text, call.to_stderr) {
+                0 => done.code,
+                failed => failed,
             }
         }
         Err(Failure::Scene(diags)) => {
-            if as_json {
+            let wrote = if call.as_json {
                 let list: Vec<Value> = diags.iter().map(Diagnostic::to_json).collect();
-                emit(&with(false, json!({ "diagnostics": list })), to_stderr);
+                let body = json!({ "diagnostics": list });
+                emit(&call.document(1, body), call.to_stderr)
             } else {
                 let mut text = String::new();
                 for d in &diags {
@@ -905,25 +959,27 @@ fn run() -> u8 {
                     if diags.len() == 1 { "" } else { "s" }
                 );
                 // for `validate` the diagnostics are the result; elsewhere they are an error report
-                emit(&text, to_stderr || command != "validate");
+                emit(&text, call.to_stderr || command != "validate")
+            };
+            match wrote {
+                0 => 1,
+                failed => failed,
             }
-            1
         }
-        Err(Failure::Usage(msg)) => {
-            if as_json {
-                emit(&with(false, json!({ "error": msg })), to_stderr);
-            } else {
-                eprintln!("flatshade: {msg}");
-                if matches!(command, "validate" | "still" | "render" | "hash" | "check") {
-                    eprintln!("Run `flatshade {command} --help` for usage.");
-                } else {
-                    eprintln!("Run `flatshade --help` for usage.");
-                }
-            }
-            2
+        Err(Failure::Usage(message)) => call.fail("usage", &message),
+        Err(Failure::Input(message)) => call.fail("input", &message),
+        Err(Failure::Output(message)) => call.fail("output", &message),
+        Err(Failure::Internal(message)) => {
+            call.fail("internal", &format!("{INTERNAL_ERROR}: {message}"))
         }
     }
 }
+
+const LICENCES: &str = "\
+The flatshade program contains the fonts Poppins SemiBold and Poppins
+ExtraBold, which are distributed under the SIL Open Font License 1.1:
+
+";
 
 /// Prints to standard output (or standard error); 2 if that fails, 0 otherwise.
 fn emit(text: &str, to_stderr: bool) -> u8 {
@@ -936,18 +992,193 @@ fn emit(text: &str, to_stderr: bool) -> u8 {
     match result {
         Ok(()) => 0,
         Err(e) => {
-            eprintln!("flatshade: cannot write output: {e}");
+            // `eprintln!` would panic if standard error is closed as well
+            let line = format!("flatshade: cannot write output: {e}\n");
+            let _ = std::io::stderr().lock().write_all(line.as_bytes());
             2
         }
     }
 }
 
 fn main() -> ExitCode {
-    match std::panic::catch_unwind(run) {
-        Ok(code) => ExitCode::from(code),
-        Err(_) => {
-            eprintln!("flatshade: internal error; this is a bug, please report it");
-            ExitCode::from(3)
+    let (raw, not_unicode) = arguments();
+    let call = Call::of(&raw);
+    let code = std::panic::catch_unwind(|| run(&raw, not_unicode.as_deref(), &call))
+        .unwrap_or_else(|_| call.fail("internal", INTERNAL_ERROR));
+    ExitCode::from(code)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn call(args: &[&str]) -> Call {
+        let raw: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+        Call::of(&raw)
+    }
+
+    #[test]
+    fn every_document_names_the_command_and_how_it_ended() {
+        let doc = |args: &[&str], code: u8, body: Value| -> Value {
+            serde_json::from_str(&call(args).document(code, body)).unwrap()
+        };
+        let ok = doc(&["validate", "s.json", "--json"], 0, json!({ "scene": {} }));
+        assert_eq!(
+            ok,
+            json!({ "command": "validate", "ok": true, "exit_code": 0, "scene": {} })
+        );
+        let found = doc(&["check", "s.json"], 1, json!({ "check": { "ok": false } }));
+        assert_eq!(
+            (&found["ok"], &found["exit_code"]),
+            (&json!(false), &json!(1))
+        );
+        // no command, or a word that is not one: null
+        for args in [&["--json"][..], &["frobnicate", "--json"], &[]] {
+            let none = doc(args, 2, json!({}));
+            assert_eq!(none["command"], Value::Null, "{args:?}");
+            assert_eq!(none["exit_code"], 2);
         }
+        // an internal error is exit code 3, whatever the command
+        let internal = doc(&["hash", "s.json", "--json"], 3, json!({}));
+        assert_eq!(
+            internal,
+            json!({ "command": "hash", "ok": false, "exit_code": 3 })
+        );
+    }
+
+    #[test]
+    fn a_failure_has_its_exit_code_its_lines_and_its_document() {
+        // a mistake in the arguments: exit code 2, the message and the hint line
+        let (code, lines, document) =
+            call(&["still", "s.json"]).failure("usage", "still needs --at <t[,t...]>");
+        assert_eq!(code, 2);
+        assert_eq!(
+            lines,
+            "flatshade: still needs --at <t[,t...]>\nTry 'flatshade still --help'.\n"
+        );
+        assert_eq!(document, None);
+        // anything else that stops a command has no hint line
+        for kind in ["input", "output"] {
+            let (code, lines, _) = call(&["hash", "s.json"]).failure(kind, "cannot read\ns.json");
+            assert_eq!(code, 2, "{kind}");
+            assert_eq!(lines, "flatshade: cannot read\\u{000a}s.json\n", "{kind}");
+        }
+        // an internal error is exit code 3, in the exit code and in the document
+        let (code, lines, document) = call(&["hash", "s.json", "--json"]).failure(
+            "internal",
+            "internal error; this is a bug, please report it",
+        );
+        assert_eq!(code, 3);
+        assert_eq!(
+            lines,
+            "flatshade: internal error; this is a bug, please report it\n"
+        );
+        let document: Value = serde_json::from_str(&document.unwrap()).unwrap();
+        assert_eq!(
+            document,
+            json!({
+                "command": "hash",
+                "ok": false,
+                "exit_code": 3,
+                "error": {
+                    "kind": "internal",
+                    "message": "internal error; this is a bug, please report it"
+                }
+            })
+        );
+        // `render --raw --json` sends the document to standard error, and nothing else
+        let (code, lines, document) =
+            call(&["render", "s.json", "--raw", "--json"]).failure("output", "the pipe is closed");
+        assert_eq!((code, lines.as_str()), (2, ""));
+        let document: Value = serde_json::from_str(&document.unwrap()).unwrap();
+        assert_eq!(document["error"]["kind"], "output");
+        assert_eq!(document["exit_code"], 2);
+    }
+
+    #[test]
+    fn the_call_is_read_from_the_arguments_before_any_command_runs() {
+        let c = call(&["render", "s.json", "--raw", "--json"]);
+        assert_eq!(
+            (c.command, c.as_json, c.to_stderr),
+            (Some("render"), true, true)
+        );
+        let c = call(&["render", "s.json", "--out", "frames"]);
+        assert_eq!((c.as_json, c.to_stderr), (false, false));
+        // --raw only moves the report for `render`
+        assert!(!call(&["hash", "s.json", "--raw"]).to_stderr);
+        // after a bare -- everything is a file name
+        let c = call(&["validate", "--", "--json"]);
+        assert_eq!((c.command, c.as_json), (Some("validate"), false));
+        assert_eq!(call(&["still"]).hint(), "Try 'flatshade still --help'.");
+        assert_eq!(call(&["stil"]).hint(), "Try 'flatshade --help'.");
+        assert_eq!(call(&[]).hint(), "Try 'flatshade --help'.");
+    }
+
+    #[test]
+    fn dash_o_is_the_short_form_of_out() {
+        let spec: Spec = &[("out", true), ("at", true)];
+        let parse = |args: &[&str]| {
+            let raw: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+            Args::parse(&raw, &[COMMON, spec])
+        };
+        let out = |args: &[&str]| match parse(args) {
+            Ok(a) => a.one("out").ok().flatten().map(str::to_string),
+            Err(_) => None,
+        };
+        assert_eq!(out(&["s.json", "-o", "x.png"]).as_deref(), Some("x.png"));
+        assert_eq!(out(&["-o=x.png", "s.json"]).as_deref(), Some("x.png"));
+        assert_eq!(out(&["s.json", "--out", "x.png"]).as_deref(), Some("x.png"));
+        assert_eq!(out(&["s.json", "--out=x.png"]).as_deref(), Some("x.png"));
+        // the value may start with a dash
+        assert_eq!(out(&["s.json", "-o", "-dir"]).as_deref(), Some("-dir"));
+        let message = |args: &[&str]| match parse(args).and_then(|a| a.one("out").map(|_| ())) {
+            Err(Failure::Usage(m)) => m,
+            _ => String::new(),
+        };
+        // given twice, in either spelling, it is refused
+        assert_eq!(
+            message(&["-o", "a", "--out", "b"]),
+            "--out given more than once"
+        );
+        assert_eq!(
+            message(&["-o", "a", "-o", "b"]),
+            "--out given more than once"
+        );
+        assert_eq!(message(&["s.json", "-o"]), "--out needs a value");
+        // nothing is glued to the letter, and other letters stay unknown
+        assert!(message(&["s.json", "-ox.png"]).starts_with("unknown option -ox.png"));
+        assert!(message(&["s.json", "-x"]).starts_with("unknown option -x"));
+        // after -- it is a file name; a command without --out does not take it
+        assert!(parse(&["--", "-o"]).is_ok_and(|a| a.scene.as_deref() == Some("-o")));
+        let raw = vec!["s.json".to_string(), "-o".to_string(), "x".to_string()];
+        assert!(
+            matches!(Args::parse(&raw, &[COMMON]), Err(Failure::Usage(m)) if m.starts_with("unknown option -o"))
+        );
+    }
+
+    #[test]
+    fn measured_values_are_rounded_to_six_decimals() {
+        assert_eq!(round6(0.1 + 0.2), 0.3);
+        assert_eq!(round6(19.0 * 0.1), 1.9);
+        assert_eq!(round6(30000.0 / 1001.0), 29.97003);
+        assert_eq!(round6(6.0), 6.0);
+        assert_eq!(round6(-0.0000001).to_string(), "0");
+        assert_eq!(json!(round6(5.966666666666667)).to_string(), "5.966667");
+    }
+
+    #[test]
+    fn a_missing_directory_is_named() {
+        let dir = std::env::temp_dir();
+        let missing = dir.join("flatshade-no-such-directory").join("still.png");
+        let problem = directory_problem(&missing).unwrap();
+        assert!(problem.starts_with("cannot write "), "{problem}");
+        assert!(
+            problem.ends_with("flatshade-no-such-directory does not exist"),
+            "{problem}"
+        );
+        assert!(problem.contains(": the directory "), "{problem}");
+        // an existing directory and a bare file name are fine
+        assert_eq!(directory_problem(&dir.join("still.png")), None);
+        assert_eq!(directory_problem(Path::new("still.png")), None);
     }
 }
