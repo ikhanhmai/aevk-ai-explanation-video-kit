@@ -1,0 +1,2 @@
+WS0110 /sentences/0/words: found 2 words; expected 3 words, one for each token of the sentence text (the text goes on with "Now.") (hint: the words must be the text split at white space; time the sentence again after editing it)
+WS0110 /sentences/1/words: found 2 words; expected 1 word, one for each token of the sentence text (the words go on with "there.") (hint: the words must be the text split at white space; time the sentence again after editing it)

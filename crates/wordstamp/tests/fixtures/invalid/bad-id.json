@@ -1,0 +1,55 @@
+{
+  "format": "wordstamp/timeline/0.0",
+  "sentences": [
+    {
+      "id": "",
+      "words": [
+        {
+          "text": "a",
+          "start": 0.0,
+          "end": 0.1
+        }
+      ]
+    },
+    {
+      "id": "s 1",
+      "words": [
+        {
+          "text": "b",
+          "start": 0.1,
+          "end": 0.2
+        }
+      ]
+    },
+    {
+      "id": "s/1",
+      "words": [
+        {
+          "text": "c",
+          "start": 0.2,
+          "end": 0.3
+        }
+      ]
+    },
+    {
+      "id": "sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss",
+      "words": [
+        {
+          "text": "d",
+          "start": 0.3,
+          "end": 0.4
+        }
+      ]
+    },
+    {
+      "id": "séance",
+      "words": [
+        {
+          "text": "e",
+          "start": 0.4,
+          "end": 0.5
+        }
+      ]
+    }
+  ]
+}

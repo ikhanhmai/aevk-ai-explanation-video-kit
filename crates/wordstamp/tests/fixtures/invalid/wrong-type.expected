@@ -1,0 +1,12 @@
+WS0005 /format: found 0.0; expected the string "wordstamp/timeline/0.0"
+WS0005 /sentences/0/id: found 1; expected a sentence id as a string
+WS0005 /sentences/0/text: found an array of 2 items; expected the sentence as a string (or leave "text" out)
+WS0005 /sentences/0/words/0/start: found "0.1"; expected a number of seconds (hint: write the number without quotes)
+WS0005 /sentences/0/words/0/end: found null; expected a number of seconds
+WS0005 /sentences/0/words/1: found "here."; expected an object with "text", "start" and "end"
+WS0005 /sentences/1/words: found an object; expected an array of words
+WS0005 /sentences/2/text: found null; expected the sentence as a string (or leave "text" out)
+WS0005 /sentences/2/words/0/text: found 7; expected the display text as a string
+WS0005 /sentences/2/words/0/start: found true; expected a number of seconds
+WS0005 /sentences/2/words/0/end: found an array of 1 item; expected a number of seconds
+WS0005 /sentences/3: found "s04"; expected an object with "id", "words" and optionally "text"

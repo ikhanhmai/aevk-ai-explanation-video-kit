@@ -1,0 +1,26 @@
+{
+  "format": "wordstamp/timeline/0.0",
+  "sentences": [
+    {
+      "id": "s01",
+      "text": "Push here now.",
+      "words": [
+        {
+          "text": "Push",
+          "start": 0.1,
+          "end": 0.45
+        },
+        {
+          "text": "here",
+          "start": 0.4,
+          "end": 0.8
+        },
+        {
+          "text": "now.",
+          "start": 0.8,
+          "end": 1.2
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,13 @@
+{
+  "sentences": [
+    {
+      "words": [
+        {"end": 5e-1, "start": 0, "text": "Push"},
+        {"end": 1.0E0, "text": "here.", "start": 0.50}
+      ],
+      "text": "Push here.",
+      "id": "s.01_a-b"
+    }
+  ],
+  "format": "wordstamp/timeline/0.0"
+}

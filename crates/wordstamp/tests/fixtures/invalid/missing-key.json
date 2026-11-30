@@ -1,0 +1,7 @@
+{
+  "sentences": [
+    {"words": [{"text": "Push", "start": 0.1}]},
+    {"id": "s02"},
+    {"id": "s03", "words": [{"start": 0.4, "end": 0.9}, {"text": "now.", "end": 1.2}]}
+  ]
+}

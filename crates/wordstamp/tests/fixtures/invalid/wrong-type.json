@@ -1,0 +1,9 @@
+{
+  "format": 0.0,
+  "sentences": [
+    {"id": 1, "text": ["Push", "here."], "words": [{"text": "Push", "start": "0.1", "end": null}, "here."]},
+    {"id": "s02", "words": {"text": "now.", "start": 1.0, "end": 1.2}},
+    {"id": "s03", "text": null, "words": [{"text": 7, "start": true, "end": [1.4]}]},
+    "s04"
+  ]
+}

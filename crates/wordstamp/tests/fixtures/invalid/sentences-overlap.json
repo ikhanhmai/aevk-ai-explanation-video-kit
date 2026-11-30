@@ -1,0 +1,35 @@
+{
+  "format": "wordstamp/timeline/0.0",
+  "sentences": [
+    {
+      "id": "s01",
+      "words": [
+        {
+          "text": "Push",
+          "start": 0.1,
+          "end": 0.4
+        },
+        {
+          "text": "here.",
+          "start": 0.4,
+          "end": 0.9
+        }
+      ]
+    },
+    {
+      "id": "s02",
+      "words": [
+        {
+          "text": "Now",
+          "start": 0.85,
+          "end": 1.1
+        },
+        {
+          "text": "lift.",
+          "start": 1.1,
+          "end": 1.5
+        }
+      ]
+    }
+  ]
+}

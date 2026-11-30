@@ -1,0 +1,54 @@
+{
+  "format": "wordstamp/timeline/0.0",
+  "sentences": [
+    {
+      "id": "s01",
+      "text": "A small push makes a big lift.",
+      "words": [
+        {"text": "A", "start": 0.10, "end": 0.18},
+        {"text": "small", "start": 0.20, "end": 0.45},
+        {"text": "push", "start": 0.45, "end": 0.80},
+        {"text": "makes", "start": 0.85, "end": 1.10},
+        {"text": "a", "start": 1.10, "end": 1.18},
+        {"text": "big", "start": 1.20, "end": 1.50},
+        {"text": "lift.", "start": 1.50, "end": 1.95}
+      ]
+    },
+    {
+      "id": "s02",
+      "text": "Oil cannot be squeezed, so the pressure spreads evenly.",
+      "words": [
+        {"text": "Oil", "start": 2.40, "end": 2.62},
+        {"text": "cannot", "start": 2.62, "end": 3.00},
+        {"text": "be", "start": 3.00, "end": 3.12},
+        {"text": "squeezed,", "start": 3.12, "end": 3.70},
+        {"text": "so", "start": 3.90, "end": 4.02},
+        {"text": "the", "start": 4.02, "end": 4.12},
+        {"text": "pressure", "start": 4.12, "end": 4.58},
+        {"text": "spreads", "start": 4.58, "end": 5.02},
+        {"text": "evenly.", "start": 5.02, "end": 5.50}
+      ]
+    },
+    {
+      "id": "s03",
+      "text": "A piston with 20 times the area pushes 20 times harder, but moves 95% less.",
+      "words": [
+        {"text": "A", "start": 6.00, "end": 6.08},
+        {"text": "piston", "start": 6.08, "end": 6.50},
+        {"text": "with", "start": 6.50, "end": 6.66},
+        {"text": "20", "start": 6.66, "end": 7.00},
+        {"text": "times", "start": 7.00, "end": 7.30},
+        {"text": "the", "start": 7.30, "end": 7.40},
+        {"text": "area", "start": 7.40, "end": 7.78},
+        {"text": "pushes", "start": 7.82, "end": 8.20},
+        {"text": "20", "start": 8.20, "end": 8.52},
+        {"text": "times", "start": 8.52, "end": 8.84},
+        {"text": "harder,", "start": 8.84, "end": 9.30},
+        {"text": "but", "start": 9.50, "end": 9.64},
+        {"text": "moves", "start": 9.64, "end": 9.96},
+        {"text": "95%", "start": 9.96, "end": 10.60},
+        {"text": "less.", "start": 10.60, "end": 11.00}
+      ]
+    }
+  ]
+}

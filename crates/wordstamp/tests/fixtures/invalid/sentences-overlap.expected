@@ -1,0 +1,1 @@
+WS0109 /sentences/1/words/0/start: found a start at 0.85 s while the word before it ends at 0.9 s; expected a start at 0.9 s or later: words are in time order and do not overlap (hint: the word before it is /sentences/0/words/1)

@@ -1,0 +1,3 @@
+WS0002 /sentences/0/id: found the key "id" more than once in one object; expected each key once (hint: remove the repeats; only the first value was read)
+WS0002 /sentences/0/words/0/start: found the key "start" more than once in one object; expected each key once (hint: remove the repeats; only the first value was read)
+WS0002 /sentences: found the key "sentences" more than once in one object; expected each key once (hint: remove the repeats; only the first value was read)

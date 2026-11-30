@@ -1,0 +1,6 @@
+WS0004 (document): found no key "format"; expected "format" with the format name (hint: add "format" to the document)
+WS0004 /sentences/0: found no key "id"; expected "id" with the sentence id (hint: add "id" to the object at /sentences/0)
+WS0004 /sentences/0/words/0: found no key "end"; expected "end" with the end in seconds (hint: add "end" to the object at /sentences/0/words/0)
+WS0004 /sentences/1: found no key "words"; expected "words" with an array of words (hint: add "words" to the object at /sentences/1)
+WS0004 /sentences/2/words/0: found no key "text"; expected "text" with the display text (hint: add "text" to the object at /sentences/2/words/0)
+WS0004 /sentences/2/words/1: found no key "start"; expected "start" with the start in seconds (hint: add "start" to the object at /sentences/2/words/1)

@@ -1,0 +1,31 @@
+{
+  "format": "wordstamp/timeline/0.0",
+  "sentences": [
+    {
+      "id": "s01",
+      "text": "  Push\there,\n now.\u00a0Lift.  ",
+      "words": [
+        {
+          "text": "Push",
+          "start": 0.1,
+          "end": 0.4
+        },
+        {
+          "text": "here,",
+          "start": 0.4,
+          "end": 0.7
+        },
+        {
+          "text": "now.",
+          "start": 0.7,
+          "end": 1.0
+        },
+        {
+          "text": "Lift.",
+          "start": 1.2,
+          "end": 1.6
+        }
+      ]
+    }
+  ]
+}

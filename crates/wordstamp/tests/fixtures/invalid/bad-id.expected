@@ -1,0 +1,5 @@
+WS0102 /sentences/0/id: found ""; expected 1 to 64 characters from A-Z a-z 0-9 _ . -
+WS0102 /sentences/1/id: found "s 1"; expected 1 to 64 characters from A-Z a-z 0-9 _ . -
+WS0102 /sentences/2/id: found "s/1"; expected 1 to 64 characters from A-Z a-z 0-9 _ . -
+WS0102 /sentences/3/id: found "ssssssssssssssssssssssssssssssssssssssssssssssss..."; expected 1 to 64 characters from A-Z a-z 0-9 _ . -
+WS0102 /sentences/4/id: found "séance"; expected 1 to 64 characters from A-Z a-z 0-9 _ . -

@@ -1,0 +1,3 @@
+WS0108 /sentences/0/words/0: found a word that starts at 0.5 s and ends at 0.4 s; expected a start before the end, by at least a microsecond
+WS0108 /sentences/0/words/1: found a word that starts at 0.6 s and ends at 0.6 s; expected a start before the end, by at least a microsecond
+WS0108 /sentences/0/words/2: found a word that starts at 0.7 s and ends at 0.7 s; expected a start before the end, by at least a microsecond

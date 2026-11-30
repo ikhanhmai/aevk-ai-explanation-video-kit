@@ -1,0 +1,4 @@
+WS0105 /sentences/0/words/0/text: found an empty string; expected a word with visible text (hint: remove the word; a pause needs no entry)
+WS0105 /sentences/0/words/1/text: found " ", which shows nothing; expected a word with visible text (hint: remove the word; a pause needs no entry)
+WS0105 /sentences/0/words/2/text: found "\u{200b}", which shows nothing; expected a word with visible text (hint: remove the word; a pause needs no entry)
+WS0105 /sentences/0/words/3/text: found "\u{feff}\u{2060}", which shows nothing; expected a word with visible text (hint: remove the word; a pause needs no entry)

@@ -1,0 +1,2 @@
+WS0107 /sentences/0/words/1/start: found 86400.5; expected a time from 0 to 86400 seconds (hint: times are in seconds, not milliseconds)
+WS0107 /sentences/0/words/1/end: found 90000; expected a time from 0 to 86400 seconds (hint: times are in seconds, not milliseconds)

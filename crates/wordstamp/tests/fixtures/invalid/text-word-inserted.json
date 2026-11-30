@@ -1,0 +1,46 @@
+{
+  "format": "wordstamp/timeline/0.0",
+  "sentences": [
+    {
+      "id": "s01",
+      "text": "A very small push makes a big lift.",
+      "words": [
+        {
+          "text": "A",
+          "start": 0.1,
+          "end": 0.18
+        },
+        {
+          "text": "small",
+          "start": 0.2,
+          "end": 0.45
+        },
+        {
+          "text": "push",
+          "start": 0.45,
+          "end": 0.8
+        },
+        {
+          "text": "makes",
+          "start": 0.85,
+          "end": 1.1
+        },
+        {
+          "text": "a",
+          "start": 1.1,
+          "end": 1.18
+        },
+        {
+          "text": "big",
+          "start": 1.2,
+          "end": 1.5
+        },
+        {
+          "text": "lift.",
+          "start": 1.5,
+          "end": 1.95
+        }
+      ]
+    }
+  ]
+}

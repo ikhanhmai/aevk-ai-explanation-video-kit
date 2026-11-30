@@ -1,0 +1,11 @@
+WS0101 /format: found "wordstamp/timeline/1.0"; expected "wordstamp/timeline/0.0" (hint: this version of wordstamp reads only wordstamp/timeline/0.0)
+WS0109 /sentences/0/words/2/start: found a start at 0.4 s while the word before it ends at 0.45 s; expected a start at 0.45 s or later: words are in time order and do not overlap (hint: the word before it is /sentences/0/words/1)
+WS0003 /sentences/0/words/3/score: found the unknown key "score"; expected one of: text, start, end
+WS0108 /sentences/0/words/4: found a word that starts at 1.1 s and ends at 1.1 s; expected a start before the end, by at least a microsecond
+WS0110 /sentences/0/words: found 6 words; expected 7 words, one for each token of the sentence text (the text goes on with "lift.") (hint: the words must be the text split at white space; time the sentence again after editing it)
+WS0103 /sentences/1/id: found the id "s01" a second time; expected an id no other sentence has (hint: it is first used at /sentences/0/id)
+WS0105 /sentences/1/words/0/text: found an empty string; expected a word with visible text (hint: remove the word; a pause needs no entry)
+WS0004 /sentences/1/words/1: found no key "start"; expected "start" with the start in seconds (hint: add "start" to the object at /sentences/1/words/1)
+WS0003 /sentences/1/words/1/strat: found the unknown key "strat"; expected one of: text, start, end (hint: did you mean "start"?)
+WS0106 /sentences/1/words/1/text: found "lift up" with white space (U+0020); expected one word without white space or control characters (hint: give each word its own entry and times)
+WS0107 /sentences/1/words/1/end: found -1; expected a time from 0 to 86400 seconds

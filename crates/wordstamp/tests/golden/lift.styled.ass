@@ -1,0 +1,30 @@
+[Script Info]
+ScriptType: v4.00+
+PlayResX: 1920
+PlayResY: 1080
+WrapStyle: 2
+ScaledBorderAndShadow: yes
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Caption,Poppins SemiBold,72,&H00FFFFFF,&H00FFFFFF,&H00161616,&H00000000,0,0,0,0,100,100,0,0,1,4,0,2,96,96,120,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:00.10,0:00:00.45,Caption,,0,0,0,,{\alpha&HFF&\t(0,50,\alpha&H00&)}A {\alpha&HFF&\t(100,150,\alpha&H00&)}small
+Dialogue: 0,0:00:00.45,0:00:01.10,Caption,,0,0,0,,{\alpha&HFF&\t(0,50,\alpha&H00&)}push {\alpha&HFF&\t(400,450,\alpha&H00&)}makes
+Dialogue: 0,0:00:01.10,0:00:01.50,Caption,,0,0,0,,{\alpha&HFF&\t(0,50,\alpha&H00&)}a {\alpha&HFF&\t(100,150,\alpha&H00&)}big
+Dialogue: 0,0:00:01.50,0:00:02.25,Caption,,0,0,0,,{\alpha&HFF&\t(0,50,\alpha&H00&)}lift.
+Dialogue: 0,0:00:02.40,0:00:03.00,Caption,,0,0,0,,{\alpha&HFF&\t(0,50,\alpha&H00&)}Oil {\alpha&HFF&\t(220,270,\alpha&H00&)}cannot
+Dialogue: 0,0:00:03.00,0:00:03.90,Caption,,0,0,0,,{\alpha&HFF&\t(0,50,\alpha&H00&)}be {\alpha&HFF&\t(120,170,\alpha&H00&)}squeezed,
+Dialogue: 0,0:00:03.90,0:00:04.12,Caption,,0,0,0,,{\alpha&HFF&\t(0,50,\alpha&H00&)}so {\alpha&HFF&\t(120,170,\alpha&H00&)}the
+Dialogue: 0,0:00:04.12,0:00:05.02,Caption,,0,0,0,,{\alpha&HFF&\t(0,50,\alpha&H00&)}pressure {\alpha&HFF&\t(460,510,\alpha&H00&)}spreads
+Dialogue: 0,0:00:05.02,0:00:05.80,Caption,,0,0,0,,{\alpha&HFF&\t(0,50,\alpha&H00&)}evenly.
+Dialogue: 0,0:00:06.00,0:00:06.50,Caption,,0,0,0,,{\alpha&HFF&\t(0,50,\alpha&H00&)}A {\alpha&HFF&\t(80,130,\alpha&H00&)}piston
+Dialogue: 0,0:00:06.50,0:00:07.00,Caption,,0,0,0,,{\alpha&HFF&\t(0,50,\alpha&H00&)}with {\alpha&HFF&\t(160,210,\alpha&H00&)}20
+Dialogue: 0,0:00:07.00,0:00:07.40,Caption,,0,0,0,,{\alpha&HFF&\t(0,50,\alpha&H00&)}times {\alpha&HFF&\t(300,350,\alpha&H00&)}the
+Dialogue: 0,0:00:07.40,0:00:08.20,Caption,,0,0,0,,{\alpha&HFF&\t(0,50,\alpha&H00&)}area {\alpha&HFF&\t(420,470,\alpha&H00&)}pushes
+Dialogue: 0,0:00:08.20,0:00:08.84,Caption,,0,0,0,,{\alpha&HFF&\t(0,50,\alpha&H00&)}20 {\alpha&HFF&\t(320,370,\alpha&H00&)}times
+Dialogue: 0,0:00:08.84,0:00:09.50,Caption,,0,0,0,,{\alpha&HFF&\t(0,50,\alpha&H00&)}harder,
+Dialogue: 0,0:00:09.50,0:00:09.96,Caption,,0,0,0,,{\alpha&HFF&\t(0,50,\alpha&H00&)}but {\alpha&HFF&\t(140,190,\alpha&H00&)}moves
+Dialogue: 0,0:00:09.96,0:00:11.30,Caption,,0,0,0,,{\alpha&HFF&\t(0,50,\alpha&H00&)}95% {\alpha&HFF&\t(640,690,\alpha&H00&)}less.

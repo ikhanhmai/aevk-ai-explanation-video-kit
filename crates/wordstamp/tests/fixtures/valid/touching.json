@@ -1,0 +1,32 @@
+{
+  "format": "wordstamp/timeline/0.0",
+  "sentences": [
+    {
+      "id": "a",
+      "text": "One two.",
+      "words": [
+        {
+          "text": "One",
+          "start": 0.0,
+          "end": 0.3
+        },
+        {
+          "text": "two.",
+          "start": 0.3,
+          "end": 0.6
+        }
+      ]
+    },
+    {
+      "id": "b",
+      "text": "Three.",
+      "words": [
+        {
+          "text": "Three.",
+          "start": 0.6,
+          "end": 1.0
+        }
+      ]
+    }
+  ]
+}

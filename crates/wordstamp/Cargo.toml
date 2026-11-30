@@ -1,0 +1,31 @@
+[package]
+name = "wordstamp"
+description = "Word timeline format for narrated video: strict validation, anchors, one- or two-word caption chunks, and SRT, WebVTT and ASS export"
+readme = "README.md"
+keywords = ["captions", "subtitles", "srt", "webvtt", "timing"]
+categories = ["command-line-utilities", "multimedia::video", "text-processing"]
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+include = ["/src", "/tests", "/timelines", "/README.md", "/LICENSE-MIT", "/LICENSE-APACHE"]
+
+[lints]
+workspace = true
+
+[features]
+default = ["cli"]
+# The `wordstamp` command. The library does not need it.
+cli = ["dep:lexopt"]
+
+[[bin]]
+name = "wordstamp"
+path = "src/main.rs"
+required-features = ["cli"]
+
+[dependencies]
+serde = { version = "1.0.229", default-features = false, features = ["std"] }
+serde_json = "1.0.154"
+lexopt = { version = "0.3.2", optional = true }

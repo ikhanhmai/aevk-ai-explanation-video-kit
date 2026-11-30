@@ -1,0 +1,20 @@
+{"chunks": [
+  {"words": [{"text": "a", "start": 0.1}, {"text": "small", "start": 0.2}], "end": 0.45},
+  {"words": [{"text": "push", "start": 0.45}, {"text": "makes", "start": 0.85}], "end": 1.1},
+  {"words": [{"text": "a", "start": 1.1}, {"text": "big", "start": 1.2}], "end": 1.5},
+  {"words": [{"text": "lift", "start": 1.5}], "end": 2.25},
+  {"words": [{"text": "oil", "start": 2.4}, {"text": "cannot", "start": 2.62}], "end": 3.0},
+  {"words": [{"text": "be", "start": 3.0}, {"text": "squeezed", "start": 3.12}], "end": 3.9},
+  {"words": [{"text": "so", "start": 3.9}, {"text": "the", "start": 4.02}], "end": 4.12},
+  {"words": [{"text": "pressure", "start": 4.12}], "end": 4.58},
+  {"words": [{"text": "spreads", "start": 4.58}], "end": 5.02},
+  {"words": [{"text": "evenly", "start": 5.02}], "end": 5.8},
+  {"words": [{"text": "a", "start": 6.0}, {"text": "piston", "start": 6.08}], "end": 6.5},
+  {"words": [{"text": "with", "start": 6.5}, {"text": "20", "start": 6.66}], "end": 7.0},
+  {"words": [{"text": "times", "start": 7.0}, {"text": "the", "start": 7.3}], "end": 7.4},
+  {"words": [{"text": "area", "start": 7.4}, {"text": "pushes", "start": 7.82}], "end": 8.2},
+  {"words": [{"text": "20", "start": 8.2}, {"text": "times", "start": 8.52}], "end": 8.84},
+  {"words": [{"text": "harder", "start": 8.84}], "end": 9.5},
+  {"words": [{"text": "but", "start": 9.5}, {"text": "moves", "start": 9.64}], "end": 9.96},
+  {"words": [{"text": "95%", "start": 9.96}, {"text": "less", "start": 10.6}], "end": 11.3}
+]}

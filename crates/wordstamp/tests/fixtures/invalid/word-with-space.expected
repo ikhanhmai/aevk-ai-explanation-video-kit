@@ -1,0 +1,5 @@
+WS0106 /sentences/0/words/0/text: found "New York" with white space (U+0020); expected one word without white space or control characters (hint: give each word its own entry and times)
+WS0106 /sentences/0/words/1/text: found "a\tb" with white space (U+0009); expected one word without white space or control characters (hint: give each word its own entry and times)
+WS0106 /sentences/0/words/2/text: found "line\nbreak" with white space (U+000A); expected one word without white space or control characters (hint: give each word its own entry and times)
+WS0106 /sentences/0/words/3/text: found "nul\u{0000}" with a control character (U+0000); expected one word without white space or control characters (hint: give each word its own entry and times)
+WS0106 /sentences/0/words/4/text: found "10\u{00a0}km" with white space (U+00A0); expected one word without white space or control characters (hint: give each word its own entry and times)

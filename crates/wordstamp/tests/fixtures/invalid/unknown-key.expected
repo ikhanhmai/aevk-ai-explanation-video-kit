@@ -1,0 +1,5 @@
+WS0003 /audio: found the unknown key "audio"; expected one of: format, sentences
+WS0003 /sentences/0/speaker: found the unknown key "speaker"; expected one of: id, text, words
+WS0003 /sentences/0/words/0/confidence: found the unknown key "confidence"; expected one of: text, start, end
+WS0003 /sentences/1/word: found the unknown key "word"; expected one of: id, text, words (hint: did you mean "words"?)
+WS0003 /sentences/1/words/0/ends: found the unknown key "ends"; expected one of: text, start, end (hint: did you mean "end"?)

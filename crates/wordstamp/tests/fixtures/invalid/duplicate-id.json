@@ -1,0 +1,45 @@
+{
+  "format": "wordstamp/timeline/0.0",
+  "sentences": [
+    {
+      "id": "s01",
+      "words": [
+        {
+          "text": "a",
+          "start": 0.0,
+          "end": 0.1
+        }
+      ]
+    },
+    {
+      "id": "s02",
+      "words": [
+        {
+          "text": "b",
+          "start": 0.1,
+          "end": 0.2
+        }
+      ]
+    },
+    {
+      "id": "s01",
+      "words": [
+        {
+          "text": "c",
+          "start": 0.2,
+          "end": 0.3
+        }
+      ]
+    },
+    {
+      "id": "s01",
+      "words": [
+        {
+          "text": "d",
+          "start": 0.3,
+          "end": 0.4
+        }
+      ]
+    }
+  ]
+}
