@@ -1028,8 +1028,11 @@ fn a_tool_that_prints_something_else_is_an_environment_problem() {
         .unwrap();
     assert_eq!(code(&output), 2, "{}{}", stdout(&output), stderr(&output));
     let text = stderr(&output);
+    // Linux refuses to start such a file; macOS hands it to the shell, and
+    // then it is the answer to `-version` that is wrong.
     assert!(
-        text.starts_with("vidlint: ffmpeg not found (cannot start "),
+        text.starts_with("vidlint: ffmpeg not found (")
+            && (text.contains("(cannot start ") || text.contains(" does not answer `-version`")),
         "{text}"
     );
     assert!(!text.contains("internal error"), "{text}");

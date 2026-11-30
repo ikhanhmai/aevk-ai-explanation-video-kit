@@ -650,9 +650,14 @@ mod tests {
         assert_eq!(by_id("encoder-h264").status, Status::Skipped);
         assert_eq!(by_id("encoder-aac").status, Status::Skipped);
         assert_eq!(by_id("output-dir").status, Status::Fail);
+        // the separator before the file name is the system's own
+        let target = Path::new("/no/such/dir/for/aevk").join("demo.mp4");
         assert_eq!(
             by_id("output-dir").detail,
-            "cannot write /no/such/dir/for/aevk/demo.mp4: the directory /no/such/dir/for/aevk does not exist"
+            format!(
+                "cannot write {}: the directory /no/such/dir/for/aevk does not exist",
+                target.display()
+            )
         );
         assert_eq!(by_id("fonts").status, Status::Ok);
         assert_eq!(by_id("demo-scene").status, Status::Ok);

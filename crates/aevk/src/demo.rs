@@ -1025,7 +1025,8 @@ mod tests {
             assert!(name_problems(Path::new(name), false).is_empty(), "{name}");
         }
         assert!(name_problems(Path::new("out/demo.mp4"), true).is_empty());
-        assert_eq!(name_problems(Path::new("a:b.mkv"), true).len(), 2);
+        // (not a single letter before the colon: on Windows that is a drive, not a name)
+        assert_eq!(name_problems(Path::new("ab:c.mkv"), true).len(), 2);
     }
 
     #[test]

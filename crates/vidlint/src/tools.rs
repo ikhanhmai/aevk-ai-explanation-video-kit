@@ -1148,25 +1148,32 @@ mod tests {
         #[test]
         fn a_file_that_is_not_a_program_is_a_missing_tool_not_an_internal_error() {
             // Executable by its permissions, but neither a binary nor a
-            // script: the system refuses to start it.
+            // script. Linux refuses to start it. macOS hands such a file to
+            // the shell, which starts and then fails: there the run reports
+            // the failure by its status.
             let dir = scratch("not-a-program");
             let path = executable(&dir, "ffmpeg", b"\x00\x01 not a program");
             let none: [&str; 0] = [];
-            let err = run(&path, &none, Duration::from_secs(5)).unwrap_err();
-            match &err {
-                Error::ToolMissing { tools, detail } => {
-                    assert_eq!(tools, &["ffmpeg"]);
-                    assert!(
-                        detail.starts_with(&format!("cannot start {}: ", path.display())),
-                        "{detail}"
-                    );
+            match run(&path, &none, Duration::from_secs(5)) {
+                Err(err) => {
+                    match &err {
+                        Error::ToolMissing { tools, detail } => {
+                            assert_eq!(tools, &["ffmpeg"]);
+                            assert!(
+                                detail.starts_with(&format!("cannot start {}: ", path.display())),
+                                "{detail}"
+                            );
+                        }
+                        other => panic!("unexpected {other:?}"),
+                    }
+                    assert_eq!((err.exit_code(), err.kind()), (2, "environment"));
                 }
-                other => panic!("unexpected {other:?}"),
+                Ok(captured) => assert!(!captured.status.success(), "{captured:?}"),
             }
-            assert_eq!((err.exit_code(), err.kind()), (2, "environment"));
-            // Asking it for its version says the same.
+            // Asking it for its version is a missing tool on every system.
             let err = version(Tool::Ffmpeg, &path, Duration::from_secs(5)).unwrap_err();
             assert!(matches!(err, Error::ToolMissing { .. }), "{err:?}");
+            assert_eq!((err.exit_code(), err.kind()), (2, "environment"));
             let _ = std::fs::remove_dir_all(&dir);
         }
 
