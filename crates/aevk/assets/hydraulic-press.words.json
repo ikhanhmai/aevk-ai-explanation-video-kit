@@ -1,0 +1,35 @@
+{
+  "format": "wordstamp/timeline/0.0",
+  "sentences": [
+    {
+      "id": "s01",
+      "text": "Small push, long stroke.",
+      "words": [
+        {"text": "Small", "start": 0.20, "end": 0.50},
+        {"text": "push,", "start": 0.55, "end": 0.95},
+        {"text": "long", "start": 1.15, "end": 1.45},
+        {"text": "stroke.", "start": 1.50, "end": 2.25}
+      ]
+    },
+    {
+      "id": "s02",
+      "text": "Same pressure, wider piston.",
+      "words": [
+        {"text": "Same", "start": 2.50, "end": 2.80},
+        {"text": "pressure,", "start": 2.85, "end": 3.40},
+        {"text": "wider", "start": 3.60, "end": 3.90},
+        {"text": "piston.", "start": 3.95, "end": 4.20}
+      ]
+    },
+    {
+      "id": "s03",
+      "text": "Bigger force, short lift.",
+      "words": [
+        {"text": "Bigger", "start": 4.40, "end": 4.72},
+        {"text": "force,", "start": 4.75, "end": 5.10},
+        {"text": "short", "start": 5.25, "end": 5.47},
+        {"text": "lift.", "start": 5.50, "end": 5.85}
+      ]
+    }
+  ]
+}

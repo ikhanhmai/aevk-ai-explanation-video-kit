@@ -1,0 +1,30 @@
+[package]
+name = "aevk"
+description = "Command of the AI Explanation Video Kit: environment checks and a bundled demo render through flatshade, wordstamp, vidlint and ffmpeg"
+readme = "README.md"
+keywords = ["video", "explainer", "animation", "ffmpeg", "captions"]
+categories = ["command-line-utilities", "multimedia::video"]
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+include = ["/src", "/assets", "/tests", "/README.md", "/LICENSE-MIT", "/LICENSE-APACHE"]
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "aevk"
+path = "src/main.rs"
+
+[dependencies]
+# The renderer, without its own command: no PNG writer is needed here.
+flatshade = { path = "../flatshade", version = "0.0.1", default-features = false, features = ["text", "bundled-fonts"] }
+# Word timelines and caption chunks, without its own command.
+wordstamp = { path = "../wordstamp", version = "0.0.1", default-features = false }
+vidlint = { path = "../vidlint", version = "0.0.1" }
+lexopt = "0.3.2"
+serde_json = "1.0.154"
+sha2 = "0.10"

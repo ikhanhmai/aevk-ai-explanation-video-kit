@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/flatshade", "crates/wordstamp", "crates/vidlint"]
+members = ["crates/flatshade", "crates/wordstamp", "crates/vidlint", "crates/aevk"]
 
 [workspace.package]
 version = "0.0.1"

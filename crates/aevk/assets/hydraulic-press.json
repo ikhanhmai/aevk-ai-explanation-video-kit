@@ -1,0 +1,79 @@
+{
+  "format": "flatshade/0.0",
+  "meta": { "width": 1080, "height": 1920, "duration": 6.0, "fps": 30 },
+  "style": { "background": "#eaf2f8", "outline": { "color": "#111111", "px": 2.5 } },
+  "camera": { "fov": 28, "position": [116, 80, 240], "target": [-4, 30, -6], "near": 20, "far": 1500 },
+
+  "objects": [
+    { "id": "floor", "type": "prism", "z": [0, -70], "fill": "#737b86",
+      "profile": [[-120, -60], [120, -60], [120, -10], [-120, -10]] },
+    { "id": "bench", "type": "prism", "z": [0, -26], "fill": "#9c6b3c",
+      "profile": [[-34, -10], [26, -10], [26, 0], [-34, 0]] },
+
+    { "id": "bore_back", "type": "polygon", "z": -12, "fill": "#aab2bd",
+      "profile": [[-10, 26], [14, 26], [14, 40], [-10, 40]] },
+    { "id": "housing", "type": "prism", "z": [0, -12], "fill": "#c9ced6", "sideFill": "#aab2bd",
+      "profile": [[-25, 0], [17, 0], [17, 40], [14, 40], [14, 3], [-22, 3], [-22, 40], [-25, 40]] },
+    { "id": "divider", "type": "prism", "z": [0, -12], "fill": "#c9ced6", "sideFill": "#aab2bd",
+      "profile": [[-16, 7], [-10, 7], [-10, 40], [-16, 40]] },
+
+    { "id": "fluid", "type": "prism", "z": [0, -12], "fill": "#4aa3df",
+      "profile": [[-22, 3], [14, 3], [14, 26], [-10, 26], [-10, 7], [-16, 7], [-16, 26], [-22, 26]] },
+
+    { "id": "small_piston", "type": "prism", "z": [0, -12], "fill": "#c9ced6", "sideFill": "#aab2bd",
+      "profile": [[-22, 26], [-16, 26], [-16, 62], [-15, 62], [-15, 64], [-23, 64], [-23, 62], [-22, 62]] },
+    { "id": "large_piston", "type": "prism", "z": [0, -12], "fill": "#c9ced6", "sideFill": "#aab2bd",
+      "profile": [[-10, 26], [14, 26], [14, 29], [5, 29], [5, 44], [12, 44],
+                  [12, 46], [-8, 46], [-8, 44], [-1, 44], [-1, 29], [-10, 29]] },
+
+    { "id": "push", "type": "arrow", "z": 0.4, "from": [-19, 71], "to": [-19, 65],
+      "width": 2.0, "headWidth": 5.0, "headLength": 3.6, "fill": "#c7b9ff" },
+    { "id": "lift", "type": "arrow", "z": 0.4, "from": [2, 51], "to": [2, 75],
+      "width": 2.0, "headWidth": 5.0, "headLength": 3.6, "fill": "#5b21b6" },
+
+    { "id": "term", "type": "label", "text": "HYDRAULIC\nPRESS", "pos": [0.5, 0.085],
+      "font": { "family": "Poppins", "weight": 800, "size": 88 }, "letterSpacing": 3,
+      "fill": "#ffffff", "stroke": "#0b132b", "strokePx": 7,
+      "shadow": { "color": "#00000080", "blur": 12, "dy": 5 } }
+  ],
+
+  "timeline": [
+    { "do": "grow-arrow", "target": "push", "at": 0.3, "dur": 0.5 },
+
+    { "do": "tween", "target": "small_piston", "prop": "fill", "to": "#2ec4b6", "at": 0.85, "dur": 0.25, "ease": "linear" },
+    { "do": "tween", "target": "large_piston", "prop": "fill", "to": "#2ec4b6", "at": 0.85, "dur": 0.25, "ease": "linear" },
+
+    { "do": "morph-profile", "target": "small_piston", "at": 1.0, "dur": 1.8,
+      "to": [[-22, 10], [-16, 10], [-16, 46], [-15, 46], [-15, 48], [-23, 48], [-23, 46], [-22, 46]] },
+    { "do": "morph-profile", "target": "large_piston", "at": 1.0, "dur": 1.8,
+      "to": [[-10, 30], [14, 30], [14, 33], [5, 33], [5, 48], [12, 48],
+             [12, 50], [-8, 50], [-8, 48], [-1, 48], [-1, 33], [-10, 33]] },
+    { "do": "morph-profile", "target": "fluid", "at": 1.0, "dur": 1.8,
+      "to": [[-22, 3], [14, 3], [14, 30], [-10, 30], [-10, 7], [-16, 7], [-16, 10], [-22, 10]] },
+    { "do": "tween", "target": "push", "prop": "from", "to": [-19, 55], "at": 1.0, "dur": 1.8 },
+    { "do": "tween", "target": "push", "prop": "to", "to": [-19, 49], "at": 1.0, "dur": 1.8 },
+
+    { "do": "camera-move", "to": { "position": [-4, 30, 280], "target": [-4, 30, 0] }, "at": 2.6, "dur": 1.6 },
+    { "do": "camera-move", "to": { "position": [-4, 30, 272] }, "at": 4.2, "dur": 1.8, "ease": "linear" },
+
+    { "do": "grow-arrow", "target": "lift", "at": 4.3, "dur": 0.5 },
+    { "do": "pop-label", "target": "term", "at": 4.7, "dur": 0.35 }
+  ],
+
+  "captions": {
+    "style": {
+      "font": { "family": "Poppins", "weight": 600, "size": 92 },
+      "fill": "#ffffff", "stroke": "#161616", "strokePx": 5, "y": 0.87,
+      "shadow": { "color": "#00000073", "blur": 10, "dy": 4 },
+      "pop": { "from": 0.7, "dur": 0.05 }
+    },
+    "chunks": [
+      { "words": [{ "text": "small", "start": 0.20 }, { "text": "push", "start": 0.55 }], "end": 1.05 },
+      { "words": [{ "text": "long", "start": 1.15 }, { "text": "stroke", "start": 1.50 }], "end": 2.35 },
+      { "words": [{ "text": "same", "start": 2.50 }, { "text": "pressure", "start": 2.85 }], "end": 3.50 },
+      { "words": [{ "text": "wider", "start": 3.60 }, { "text": "piston", "start": 3.95 }], "end": 4.30 },
+      { "words": [{ "text": "bigger", "start": 4.40 }, { "text": "force", "start": 4.75 }], "end": 5.20 },
+      { "words": [{ "text": "short", "start": 5.25 }, { "text": "lift", "start": 5.50 }], "end": 5.95 }
+    ]
+  }
+}
