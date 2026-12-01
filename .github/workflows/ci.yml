@@ -4,6 +4,8 @@ on:
   push:
     branches: [main]
   pull_request:
+  # Lets the owner run CI by hand, for example when a runner was not available.
+  workflow_dispatch:
 
 permissions:
   contents: read
