@@ -44,9 +44,15 @@ checks the finished file and finds ffmpeg.
 Developed and used on Linux x86-64 with Rust 1.97 and ffmpeg 6.1.1. On other systems and with
 other ffmpeg versions the only runs are those of the repository's CI tests.
 
-## Install from source
+## Install
 
-From a clone of the repository:
+From crates.io:
+
+```sh
+cargo install --locked aevk
+```
+
+Or from a clone of the repository:
 
 ```sh
 cargo install --locked --path crates/aevk

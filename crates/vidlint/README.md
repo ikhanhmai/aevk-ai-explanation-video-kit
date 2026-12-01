@@ -24,9 +24,15 @@ Developed and used on Linux x86-64 with ffmpeg 6.1.1. On other platforms and
 with other ffmpeg versions the only runs are those of the repository's CI
 tests.
 
-## Install from source
+## Install
 
-From a checkout of this repository:
+From crates.io:
+
+```sh
+cargo install --locked vidlint
+```
+
+Or from a checkout of this repository:
 
 ```sh
 cargo install --locked --path crates/vidlint

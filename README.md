@@ -1,13 +1,17 @@
 # AEVK: AI Explanation Video Kit
 
 [![CI](https://github.com/ikhanhmai/aevk-ai-explanation-video-kit/actions/workflows/ci.yml/badge.svg)](https://github.com/ikhanhmai/aevk-ai-explanation-video-kit/actions/workflows/ci.yml)
+[![aevk on crates.io](https://img.shields.io/crates/v/aevk.svg?label=aevk)](https://crates.io/crates/aevk)
+[![flatshade on crates.io](https://img.shields.io/crates/v/flatshade.svg?label=flatshade)](https://crates.io/crates/flatshade)
+[![wordstamp on crates.io](https://img.shields.io/crates/v/wordstamp.svg?label=wordstamp)](https://crates.io/crates/wordstamp)
+[![vidlint on crates.io](https://img.shields.io/crates/v/vidlint.svg?label=vidlint)](https://crates.io/crates/vidlint)
 
 Tools for making narrated "how it works" explainer videos that are rendered by code.
 
 **Status: pre-release (0.0.1). Formats and flags will change.** What is here today is the
 foundation: a renderer, a caption tool, a video lint, and a command that runs them together on a
 bundled six-second example. The parts that turn a question or a PDF into a script, a voice and a
-scene are not here yet. Nothing is published to a package registry; you build from source.
+scene are not here yet. The four crates are on crates.io at 0.0.1; there are no prebuilt binaries yet.
 
 <p align="center">
   <img src="docs/demo.gif" width="270" alt="A cutaway of a hydraulic press: a small piston is pushed down a long stroke and a wide piston rises a short way, with one- and two-word captions">
@@ -45,19 +49,18 @@ You need:
 - `ffmpeg` and `ffprobe` on `PATH`, with the `libx264` and `aac` encoders.
 
 ```sh
-git clone https://github.com/ikhanhmai/aevk-ai-explanation-video-kit
-cd aevk-ai-explanation-video-kit
-cargo build --release --locked
-target/release/aevk doctor
-target/release/aevk demo
+cargo install --locked aevk
+aevk doctor
+aevk demo
 ```
 
 `aevk doctor` prints a table of seven checks and says what to do about any that fail.
 `aevk demo` writes `demo.mp4` into the current directory. Neither uses the network, a model or an
 account; the fonts, the scene and the word timeline are inside the binary.
 
-The same build gives you `target/release/flatshade`, `target/release/wordstamp` and
-`target/release/vidlint`. For example:
+The other three commands install the same way (`cargo install --locked flatshade wordstamp
+vidlint`), or build all four from a clone with `cargo build --release --locked`, which puts them in
+`target/release/`. For example, from a clone:
 
 ```sh
 target/release/flatshade validate crates/flatshade/scenes/hydraulic-press.json
@@ -76,7 +79,7 @@ profile expects sound; `aevk demo` switches those two rules off when it lints it
 - Scene features a real film needs: object hierarchy, named states, attaching one object to
   another, fluids and particles.
 - A player for the browser.
-- Releases: no crates on crates.io and no prebuilt binaries.
+- Prebuilt binaries. Today you install with Cargo.
 
 ## Where it has been run
 

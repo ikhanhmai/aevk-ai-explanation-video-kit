@@ -21,9 +21,15 @@ speech synthesiser reports, or from another aligner whose output you convert to 
 
 Status: pre-release; formats and flags will change.
 
-## Install from source
+## Install
 
-From a clone of the repository:
+From crates.io:
+
+```sh
+cargo install --locked wordstamp
+```
+
+Or from a clone of the repository:
 
 ```sh
 cargo install --locked --path crates/wordstamp

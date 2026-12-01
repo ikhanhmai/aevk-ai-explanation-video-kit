@@ -14,9 +14,15 @@ no browser and no state carried from one frame to the next.
 It is a library and a command, `flatshade`. It writes PNG files or raw RGBA frames. It does not
 encode video.
 
-## Install from source
+## Install
 
-From a clone of the repository:
+From crates.io:
+
+```sh
+cargo install --locked flatshade
+```
+
+Or from a clone of the repository:
 
 ```sh
 cargo install --locked --path crates/flatshade
