@@ -147,6 +147,23 @@ pub struct Renderer {
     pub(crate) extra: Vec<Extra>,
     built: Vec<Built>,
     scr: Vec<Clipped>,
+    /// Whether `build` also records the vertices of every triangle it hands the rasteriser.
+    pub(crate) capture: bool,
+    /// The recorded triangles, parallel to `geom.stris`; filled only when `capture` is set.
+    pub(crate) exported: Vec<ExportTri>,
+    /// The palette index of the first face of each object, in file order.
+    pub(crate) face0: Vec<u32>,
+}
+
+/// One vertex of an exported triangle: screen x and y in pixels, NDC depth with the layer bias
+/// applied, depth along the view direction, and the world x and y.
+pub(crate) type ExportVertex = [f64; 6];
+
+/// A triangle as the rasteriser got it, with the palette index of its face.
+#[derive(Clone, Copy)]
+pub(crate) struct ExportTri {
+    pub v: [ExportVertex; 3],
+    pub face: u32,
 }
 
 impl Default for Renderer {
@@ -205,6 +222,8 @@ struct CamV {
 struct Clipped {
     n: usize,
     p: [[f64; 3]; 4],
+    /// The same vertices in camera space.
+    cv: [CamV; 4],
     /// `edge[k]` is the flag of the edge from `p[k]` to `p[(k + 1) % n]`.
     edge: [i32; 4],
     front: bool,
@@ -268,6 +287,9 @@ impl Renderer {
             extra: Vec::new(),
             built: Vec::new(),
             scr: Vec::new(),
+            capture: false,
+            exported: Vec::new(),
+            face0: Vec::new(),
         }
     }
 
@@ -313,7 +335,7 @@ impl Renderer {
     }
 
     /// Scene state at one time to screen-space triangles, palette, boundary segments and entities.
-    fn build(
+    pub(crate) fn build(
         &mut self,
         scene: &Scene,
         ev: &Evaluated,
@@ -338,6 +360,10 @@ impl Renderer {
                 w: dot(d, fwd),
             }
         };
+        let to_world_xy = |c: CamV| -> [f64; 2] {
+            let at = |k: usize| ev.cam_pos[k] + right[k] * c.x + up[k] * c.y + fwd[k] * c.w;
+            [at(0), at(1)]
+        };
         let to_screen = |c: CamV| -> [f64; 3] {
             let sx = w / 2.0 * (1.0 + ft / (w / h) * c.x / c.w);
             let sy = h / 2.0 * (1.0 - ft * c.y / c.w);
@@ -361,7 +387,11 @@ impl Renderer {
         g.ov_strength = 0;
         frame.entities.clear();
         self.extra.clear();
-        let mut face0s: Vec<u32> = Vec::with_capacity(scene.objects.len());
+        let mut face0s = std::mem::take(&mut self.face0);
+        face0s.clear();
+        let capture = self.capture;
+        let exported = &mut self.exported;
+        exported.clear();
 
         let built = &mut self.built;
         built.clear();
@@ -496,6 +526,7 @@ impl Renderer {
                     let mut out = Clipped {
                         n: 0,
                         p: [[0.0; 3]; 4],
+                        cv: [CamV::default(); 4],
                         edge: [E_INTERNAL; 4],
                         front: false,
                     };
@@ -504,6 +535,7 @@ impl Renderer {
                         out.n = n;
                         for (k, (v, edge)) in poly.iter().take(n).enumerate() {
                             out.p[k] = to_screen(*v);
+                            out.cv[k] = *v;
                             out.edge[k] = *edge;
                         }
                         let mut a2 = area2(out.p[0], out.p[1], out.p[2]);
@@ -560,9 +592,20 @@ impl Renderer {
                     ];
                     for (idx, edges) in &pieces[..cl.n - 2] {
                         let p = [cl.p[idx[0]], cl.p[idx[1]], cl.p[idx[2]]];
-                        if let Some(st) = STri::new(p, id, b.overlay, b.layer as f64 * BIAS) {
+                        let bias = b.layer as f64 * BIAS;
+                        if let Some(st) = STri::new(p, id, b.overlay, bias) {
                             g.stris.push(st);
                             extra.area += area2(p[0], p[1], p[2]).abs() / 2.0;
+                            if capture {
+                                let vertex = |k: usize| {
+                                    let [wx, wy] = to_world_xy(cl.cv[idx[k]]);
+                                    [p[k][0], p[k][1], p[k][2] - bias, cl.cv[idx[k]].w, wx, wy]
+                                };
+                                exported.push(ExportTri {
+                                    v: [vertex(0), vertex(1), vertex(2)],
+                                    face: id,
+                                });
+                            }
                         }
                         for k in 0..3 {
                             let e = edges[k];
@@ -589,6 +632,7 @@ impl Renderer {
                 }
             }
         }
+        self.face0 = face0s;
     }
 
     #[cfg(feature = "text")]

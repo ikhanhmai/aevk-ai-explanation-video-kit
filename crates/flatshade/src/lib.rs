@@ -59,6 +59,7 @@ pub mod diag;
 mod escape;
 mod fonts;
 mod geom;
+mod geometry_export;
 mod json;
 mod load;
 mod raster;
@@ -73,6 +74,10 @@ pub use diag::Diagnostic;
 #[cfg(feature = "bundled-fonts")]
 pub use fonts::BUNDLED_FONT_LICENCE;
 pub use fonts::{FontError, FontSet};
+pub use geometry_export::{
+    frame_geometry, FrameGeometry, GeomEntity, GeomFace, GeomPaint, GeomPaintShape,
+    GeometryExporter, GeometryOptions, FACE_OVERLAY, FACE_WORDS, VERTEX_FLOATS,
+};
 pub use load::{FORMAT, FORMAT_0_1, MAX_FACES, MAX_FRAME_SIDE};
 pub use render::{render_frame, Antialiasing, Entity, EntityKind, Frame, RenderOptions, Renderer};
 pub use scene::Scene;
