@@ -203,6 +203,8 @@ pub(crate) enum Kind {
     Cylinder,
     Arrow,
     Label,
+    /// A rigid transform that other objects follow (format 0.1). It has no geometry.
+    Group,
 }
 
 impl Kind {
@@ -213,6 +215,7 @@ impl Kind {
             Kind::Cylinder => "cylinder",
             Kind::Arrow => "arrow",
             Kind::Label => "label",
+            Kind::Group => "group",
         }
     }
 
@@ -229,6 +232,7 @@ impl Kind {
             ],
             Kind::Arrow => &[Prop::Grow, Prop::Opacity, Prop::From, Prop::To, Prop::Fill],
             Kind::Label => &[Prop::Scale, Prop::Pos],
+            Kind::Group => &[Prop::Translate, Prop::Rotate, Prop::Scale],
         }
     }
 }
@@ -251,6 +255,8 @@ pub(crate) enum Prop {
     CamPosition,
     CamTarget,
     CamFov,
+    Translate,
+    Rotate,
 }
 
 impl Prop {
@@ -271,6 +277,8 @@ impl Prop {
             Prop::CamPosition => "position",
             Prop::CamTarget => "target",
             Prop::CamFov => "fov",
+            Prop::Translate => "translate",
+            Prop::Rotate => "rotate",
         }
     }
 }
@@ -357,6 +365,9 @@ pub(crate) fn lerp(a: &Val, b: &Val, k: f64) -> Val {
         }
     }
 }
+
+/// The most groups one chain of parents may have.
+pub(crate) const MAX_GROUP_DEPTH: usize = 4;
 
 /// Easing curves. Only additions and multiplications, so the result has the same bits on every
 /// target.
@@ -474,6 +485,101 @@ pub(crate) struct Object {
     pub id: String,
     pub shape: Shape,
     pub tracks: Vec<Track>,
+    /// Index into `Scene::groups` of the group this object follows.
+    pub parent: Option<usize>,
+}
+
+/// The rigid transform a group applies to what follows it, in the group's own space: scale about
+/// the pivot, rotate about the pivot (degrees, about the z axis), then translate.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Group {
+    pub pivot: [f64; 3],
+    pub translate: [f64; 3],
+    pub rotate: f64,
+    pub scale: f64,
+}
+
+/// A group of the scene. Groups are not entities: they draw nothing and are not in the id buffer.
+#[derive(Clone, Debug)]
+pub(crate) struct GroupNode {
+    pub id: String,
+    pub group: Group,
+    /// Index into `Scene::groups` of the group this group follows.
+    pub parent: Option<usize>,
+    pub tracks: Vec<Track>,
+}
+
+/// A rigid transform in the scene's world space: `x' = A (x, y) + t` in the plane, `z' = s z + tz`.
+/// `A` is a rotation about z times the uniform scale `s`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Xf {
+    /// Row-major 2x2 matrix `[a, b, c, d]`.
+    a: [f64; 4],
+    t: [f64; 2],
+    s: f64,
+    tz: f64,
+}
+
+impl Xf {
+    /// What `g` does to a point of its own space.
+    pub fn of_group(g: &Group) -> Xf {
+        let (sin, cos) = {
+            let r = g.rotate.to_radians();
+            (libm::sin(r), libm::cos(r))
+        };
+        let a = [g.scale * cos, -g.scale * sin, g.scale * sin, g.scale * cos];
+        let [px, py, pz] = g.pivot;
+        Xf {
+            a,
+            t: [
+                px - (a[0] * px + a[1] * py) + g.translate[0],
+                py - (a[2] * px + a[3] * py) + g.translate[1],
+            ],
+            s: g.scale,
+            tz: pz - g.scale * pz + g.translate[2],
+        }
+    }
+
+    /// The transform that applies `inner` first and `self` second.
+    pub fn after(&self, inner: &Xf) -> Xf {
+        let (o, i) = (&self.a, &inner.a);
+        Xf {
+            a: [
+                o[0] * i[0] + o[1] * i[2],
+                o[0] * i[1] + o[1] * i[3],
+                o[2] * i[0] + o[3] * i[2],
+                o[2] * i[1] + o[3] * i[3],
+            ],
+            t: [
+                o[0] * inner.t[0] + o[1] * inner.t[1] + self.t[0],
+                o[2] * inner.t[0] + o[3] * inner.t[1] + self.t[1],
+            ],
+            s: self.s * inner.s,
+            tz: self.s * inner.tz + self.tz,
+        }
+    }
+
+    pub fn apply(&self, p: [f64; 3]) -> [f64; 3] {
+        [
+            self.a[0] * p[0] + self.a[1] * p[1] + self.t[0],
+            self.a[2] * p[0] + self.a[3] * p[1] + self.t[1],
+            self.s * p[2] + self.tz,
+        ]
+    }
+
+    /// The point in the plane that `apply` maps to `q`. A scale of 0 has no inverse and returns `q`
+    /// (nothing of such an object is drawn).
+    pub fn unapply_xy(&self, q: [f64; 2]) -> [f64; 2] {
+        let det = self.a[0] * self.a[3] - self.a[1] * self.a[2];
+        if det == 0.0 || !det.is_finite() {
+            return q;
+        }
+        let (x, y) = (q[0] - self.t[0], q[1] - self.t[1]);
+        [
+            (self.a[3] * x - self.a[1] * y) / det,
+            (self.a[0] * y - self.a[2] * x) / det,
+        ]
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -526,12 +632,15 @@ pub struct Scene {
     pub(crate) style: Style,
     pub(crate) camera: Camera,
     pub(crate) objects: Vec<Object>,
+    pub(crate) groups: Vec<GroupNode>,
     pub(crate) captions: Option<Captions>,
 }
 
 /// The scene's state at one time.
 pub(crate) struct Evaluated<'a> {
     pub shapes: Vec<Cow<'a, Shape>>,
+    /// For each object of `shapes`, where its groups put it. `None`: no group, nothing moves.
+    pub xf: Vec<Option<Xf>>,
     pub cam_pos: [f64; 3],
     pub cam_target: [f64; 3],
     pub cam_fov: f64,
@@ -565,6 +674,25 @@ fn set_prop(shape: &mut Shape, prop: Prop, v: Val) {
         // Loading only builds tracks whose property and value kind fit the object.
         _ => {}
     }
+}
+
+fn set_group_prop(g: &mut Group, prop: Prop, v: Val) {
+    match (prop, v) {
+        (Prop::Translate, Val::V3(x)) => g.translate = x,
+        (Prop::Rotate, Val::Num(x)) => g.rotate = x,
+        (Prop::Scale, Val::Num(x)) => g.scale = x,
+        _ => {}
+    }
+}
+
+/// A group's own value of a property (what applies before any event).
+pub(crate) fn base_group_prop(g: &Group, prop: Prop) -> Option<Val> {
+    Some(match prop {
+        Prop::Translate => Val::V3(g.translate),
+        Prop::Rotate => Val::Num(g.rotate),
+        Prop::Scale => Val::Num(g.scale),
+        _ => return None,
+    })
 }
 
 /// The object's own value of a property (what applies before any event).
@@ -638,6 +766,12 @@ impl Scene {
         self.objects.iter().map(|o| o.id.as_str()).collect()
     }
 
+    /// The ids of the scene's groups (format 0.1), in file order. Groups are not objects: they
+    /// are not in [`Scene::object_ids`], have no entity and draw nothing.
+    pub fn group_ids(&self) -> Vec<&str> {
+        self.groups.iter().map(|g| g.id.as_str()).collect()
+    }
+
     /// Brings any time into `0..=duration`; a time that is not a number becomes 0.
     pub(crate) fn clamp_time(&self, t: f64) -> f64 {
         if t.is_nan() {
@@ -647,7 +781,49 @@ impl Scene {
         }
     }
 
+    /// Where each group puts what follows it at time `t`, with its parents applied.
+    fn group_transforms(&self, t: f64) -> Vec<Xf> {
+        let local: Vec<Xf> = self
+            .groups
+            .iter()
+            .map(|node| {
+                let mut g = node.group;
+                for tr in &node.tracks {
+                    if let Some(v) = tr.sample(t) {
+                        set_group_prop(&mut g, tr.prop, v);
+                    }
+                }
+                Xf::of_group(&g)
+            })
+            .collect();
+        self.groups
+            .iter()
+            .enumerate()
+            .map(|(i, node)| {
+                let mut xf = local[i];
+                let mut parent = node.parent;
+                // loading rejects cycles and nesting deeper than 4; the bound keeps this total
+                for _ in 0..MAX_GROUP_DEPTH {
+                    let Some(p) = parent else { break };
+                    xf = local[p].after(&xf);
+                    parent = self.groups[p].parent;
+                }
+                xf
+            })
+            .collect()
+    }
+
     pub(crate) fn eval(&self, t: f64) -> Evaluated<'_> {
+        let world = if self.groups.is_empty() {
+            Vec::new()
+        } else {
+            self.group_transforms(t)
+        };
+        let xf = self
+            .objects
+            .iter()
+            .map(|o| o.parent.map(|g| world[g]))
+            .collect();
         let shapes = self
             .objects
             .iter()
@@ -676,6 +852,7 @@ impl Scene {
         }
         Evaluated {
             shapes,
+            xf,
             cam_pos,
             cam_target,
             // an overshooting easing must not push the field of view out of range
@@ -696,6 +873,58 @@ mod tests {
             assert_eq!(e.at(1.0), 1.0, "{name}");
         }
         assert_eq!(Ease::parse("easeInOut"), None);
+    }
+
+    #[test]
+    fn a_group_scales_then_turns_then_moves_about_its_pivot() {
+        let g = Group {
+            pivot: [1.0, 0.0, 0.0],
+            translate: [0.0, 5.0, 0.0],
+            rotate: 90.0,
+            scale: 2.0,
+        };
+        let xf = Xf::of_group(&g);
+        // (2, 0): scaled to (3, 0), turned a quarter about (1, 0) to (1, 2), moved up by 5
+        let p = xf.apply([2.0, 0.0, 0.0]);
+        assert!((p[0] - 1.0).abs() < 1e-12 && (p[1] - 7.0).abs() < 1e-12 && p[2] == 0.0);
+        // the pivot only moves by the translation
+        let q = xf.apply([1.0, 0.0, 0.0]);
+        assert!((q[0] - 1.0).abs() < 1e-12 && (q[1] - 5.0).abs() < 1e-12);
+        // the plane coordinates come back
+        let back = xf.unapply_xy([p[0], p[1]]);
+        assert!((back[0] - 2.0).abs() < 1e-12 && back[1].abs() < 1e-12);
+    }
+
+    #[test]
+    fn a_parent_is_applied_after_its_child() {
+        let child = Xf::of_group(&Group {
+            pivot: [0.0; 3],
+            translate: [2.0, 0.0, 0.0],
+            rotate: 0.0,
+            scale: 1.0,
+        });
+        let parent = Xf::of_group(&Group {
+            pivot: [0.0; 3],
+            translate: [0.0; 3],
+            rotate: 90.0,
+            scale: 1.0,
+        });
+        let p = parent.after(&child).apply([0.0, 0.0, 0.0]);
+        // moved to (2, 0) by the child, then turned to (0, 2) by the parent
+        assert!(p[0].abs() < 1e-12 && (p[1] - 2.0).abs() < 1e-12);
+        let swapped = child.after(&parent).apply([0.0, 0.0, 0.0]);
+        assert!((swapped[0] - 2.0).abs() < 1e-12 && swapped[1].abs() < 1e-12);
+    }
+
+    #[test]
+    fn a_group_at_scale_0_has_no_inverse_and_keeps_the_point() {
+        let xf = Xf::of_group(&Group {
+            pivot: [0.0; 3],
+            translate: [0.0; 3],
+            rotate: 0.0,
+            scale: 0.0,
+        });
+        assert_eq!(xf.unapply_xy([3.0, 4.0]), [3.0, 4.0]);
     }
 
     #[test]

@@ -97,6 +97,10 @@ pub const CAMERA: &str = "FS0110";
 pub const ALPHA: &str = "FS0111";
 /// An arrow, cylinder or prism has no extent (zero length, both radii zero, front equal to back).
 pub const DEGENERATE: &str = "FS0112";
+/// A `parent` that names no group, a cycle of groups, or groups nested deeper than 4.
+pub const PARENT: &str = "FS0113";
+/// A label with a `parent`: labels are placed in screen space, no group moves them.
+pub const PARENT_ON_LABEL: &str = "FS0114";
 /// A timeline event names an object that does not exist.
 pub const UNKNOWN_TARGET: &str = "FS0201";
 /// A property that cannot be animated on that kind of object.
@@ -163,6 +167,11 @@ pub const CODES: &[(&str, &str)] = &[
         "a colour carries transparency where only opaque colours are supported",
     ),
     (DEGENERATE, "an arrow, cylinder or prism has no extent"),
+    (
+        PARENT,
+        "a parent that names no group, a cycle of groups, or groups nested deeper than 4",
+    ),
+    (PARENT_ON_LABEL, "a label with a parent"),
     (
         UNKNOWN_TARGET,
         "a timeline event names an object that does not exist",

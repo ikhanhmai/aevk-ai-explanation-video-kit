@@ -64,6 +64,10 @@ struct Slot {
     id: Option<String>,
     kind: Option<Kind>,
     shape: Option<Shape>,
+    /// The transform of a `group` (and then `shape` is `None`).
+    group: Option<Group>,
+    /// The `parent` key: the group id and the pointer of the value.
+    parent: Option<(String, String)>,
     pointer: String,
 }
 
@@ -117,6 +121,7 @@ fn load(root: &Value, fonts: &FontSet, sink: &mut Sink) -> Option<Scene> {
         }
     }
     let ids = index_ids(&slots, sink);
+    let parents = resolve_parents(&slots, &ids, sink);
 
     let duration = meta.as_ref().map(|m| m.duration);
     let fps = meta.as_ref().map(|m| m.fps);
@@ -156,19 +161,41 @@ fn load(root: &Value, fonts: &FontSet, sink: &mut Sink) -> Option<Scene> {
 
     let mut camera = camera?;
     camera.tracks = camera_tracks;
-    let mut objects = Vec::with_capacity(slots.len());
+    // `parents` holds slot indices; the scene keeps groups in a list of their own
+    let mut group_index = vec![None; slots.len()];
+    let mut group_count = 0;
+    for (i, slot) in slots.iter().enumerate() {
+        if slot.kind == Some(Kind::Group) {
+            group_index[i] = Some(group_count);
+            group_count += 1;
+        }
+    }
+    let parent_of = |i: usize| parents[i].and_then(|p| group_index[p]);
+    let mut objects = Vec::with_capacity(slots.len() - group_count);
+    let mut groups = Vec::with_capacity(group_count);
     for (i, slot) in slots.into_iter().enumerate() {
-        objects.push(Object {
-            id: slot.id?,
-            shape: slot.shape?,
-            tracks: std::mem::take(&mut object_tracks[i]),
-        });
+        let tracks = std::mem::take(&mut object_tracks[i]);
+        match slot.group {
+            Some(group) => groups.push(GroupNode {
+                id: slot.id?,
+                group,
+                parent: parent_of(i),
+                tracks,
+            }),
+            None => objects.push(Object {
+                id: slot.id?,
+                shape: slot.shape?,
+                tracks,
+                parent: parent_of(i),
+            }),
+        }
     }
     Some(Scene {
         meta: meta?,
         style: style?,
         camera,
         objects,
+        groups,
         captions,
     })
 }
@@ -536,12 +563,13 @@ fn load_camera(v: &Value, pointer: &str, sink: &mut Sink) -> Option<Camera> {
 
 // ---------------------------------------------------------------- objects
 
-const KINDS: [Kind; 5] = [
+const KINDS: [Kind; 6] = [
     Kind::Prism,
     Kind::Polygon,
     Kind::Cylinder,
     Kind::Arrow,
     Kind::Label,
+    Kind::Group,
 ];
 const RESERVED_IDS: [&str; 2] = ["camera", "captions"];
 
@@ -558,6 +586,8 @@ fn load_object(v: &Value, pointer: &str, fonts: &FontSet, v01: bool, sink: &mut 
         id: None,
         kind: None,
         shape: None,
+        group: None,
+        parent: None,
         pointer: pointer.to_string(),
     };
     let Some(mut f) = Fields::open(v, pointer, sink) else {
@@ -579,9 +609,11 @@ fn load_object(v: &Value, pointer: &str, fonts: &FontSet, v01: bool, sink: &mut 
     }
     let kind = f.req("type", sink).and_then(|(tv, tp)| {
         let s = json::string(tv, &tp, sink)?;
-        let kind = KINDS.into_iter().find(|k| k.name() == s);
+        // `group` exists in format 0.1 only
+        let known = || KINDS.into_iter().filter(|k| v01 || *k != Kind::Group);
+        let kind = known().find(|k| k.name() == s);
         if kind.is_none() {
-            let names: Vec<&str> = KINDS.iter().map(|k| k.name()).collect();
+            let names: Vec<&str> = known().map(|k| k.name()).collect();
             let expected = format!("one of: {}", names.join(", "));
             match sink.nearest(s, &names) {
                 Some(n) => sink.push_hint(
@@ -601,15 +633,149 @@ fn load_object(v: &Value, pointer: &str, fonts: &FontSet, v01: bool, sink: &mut 
         return slot;
     };
     slot.kind = Some(kind);
+    if v01 {
+        slot.parent = load_parent(&mut f, kind, sink);
+    }
+    if kind == Kind::Group {
+        slot.group = load_group(&mut f, sink);
+        f.close(sink);
+        return slot;
+    }
     slot.shape = match kind {
         Kind::Prism => load_prism(&mut f, false, v01, sink),
         Kind::Polygon => load_prism(&mut f, true, v01, sink),
         Kind::Cylinder => load_cylinder(&mut f, v01, sink),
         Kind::Arrow => load_arrow(&mut f, v01, sink),
         Kind::Label => load_label(&mut f, fonts, sink),
+        Kind::Group => None,
     };
     f.close(sink);
     slot
+}
+
+const ROTATE_RANGE: &str = "a rotation from -36000 to 36000 degrees";
+const GROUP_SCALE_RANGE: &str = "a scale from 0 to 100";
+
+/// The `parent` key of an object or group (format 0.1). A label may not have one.
+fn load_parent(f: &mut Fields, kind: Kind, sink: &mut Sink) -> Option<(String, String)> {
+    let (v, p) = f.opt("parent")?;
+    if kind == Kind::Label {
+        sink.push_hint(
+            diag::PARENT_ON_LABEL,
+            &p,
+            describe(v),
+            "no parent on a label",
+            "a label is placed in screen space and no group moves it".to_string(),
+        );
+        return None;
+    }
+    let id = json::string(v, &p, sink)?;
+    Some((id.to_string(), p))
+}
+
+/// A `group`: `pivot` (required), and `translate`, `rotate` and `scale` (default: no change).
+fn load_group(f: &mut Fields, sink: &mut Sink) -> Option<Group> {
+    let pivot = f
+        .req("pivot", sink)
+        .and_then(|(v, p)| point::<3>(v, &p, sink));
+    let translate = or_default(f.opt("translate"), [0.0; 3], sink, point::<3>);
+    let rotate = or_default(f.opt("rotate"), 0.0, sink, |v, p, sink| {
+        json::number_in(v, p, sink, -36000.0, 36000.0, ROTATE_RANGE)
+    });
+    let scale = or_default(f.opt("scale"), 1.0, sink, |v, p, sink| {
+        json::number_in(v, p, sink, 0.0, 100.0, GROUP_SCALE_RANGE)
+    });
+    Some(Group {
+        pivot: pivot?,
+        translate: translate?,
+        rotate: rotate?,
+        scale: scale?,
+    })
+}
+
+/// Resolves every `parent` to the slot of a group, and reports a parent that is not a group, a
+/// cycle and a chain of more than [`MAX_GROUP_DEPTH`] groups. Entry `i` is the parent slot of slot
+/// `i`; a parent that was reported stays `None`.
+fn resolve_parents(slots: &[Slot], ids: &Ids, sink: &mut Sink) -> Vec<Option<usize>> {
+    let mut parents: Vec<Option<usize>> = vec![None; slots.len()];
+    for (i, slot) in slots.iter().enumerate() {
+        let Some((name, pointer)) = &slot.parent else {
+            continue;
+        };
+        match ids.first.get(name.as_str()) {
+            Some(&p) if slots[p].kind == Some(Kind::Group) => parents[i] = Some(p),
+            Some(&p) => {
+                let what = slots[p].kind.map_or("something else", |k| k.name());
+                sink.push_hint(
+                    diag::PARENT,
+                    pointer,
+                    format!("{} is a {what}", quote(name)),
+                    "the id of a group",
+                    "only a group can be a parent".to_string(),
+                );
+            }
+            None => {
+                let groups: Vec<&str> = ids
+                    .names
+                    .iter()
+                    .copied()
+                    .filter(|n| {
+                        ids.first
+                            .get(n)
+                            .is_some_and(|&g| slots[g].kind == Some(Kind::Group))
+                    })
+                    .collect();
+                let expected = "the id of a group in this scene";
+                match sink.nearest(name, &groups) {
+                    Some(n) => sink.push_hint(
+                        diag::PARENT,
+                        pointer,
+                        quote(name),
+                        expected,
+                        format!("did you mean {}?", quote(n)),
+                    ),
+                    None => sink.push(diag::PARENT, pointer, quote(name), expected),
+                }
+            }
+        }
+    }
+    let resolved = parents.clone();
+    for (i, slot) in slots.iter().enumerate() {
+        let Some((_, pointer)) = &slot.parent else {
+            continue;
+        };
+        let mut depth = 0;
+        let mut at = i;
+        let mut cycle = false;
+        while let Some(p) = resolved[at] {
+            depth += 1;
+            if p == i {
+                cycle = true;
+                break;
+            }
+            if depth > MAX_GROUP_DEPTH {
+                break;
+            }
+            at = p;
+        }
+        let too_deep = depth > MAX_GROUP_DEPTH;
+        if cycle || too_deep {
+            let found = if cycle {
+                "a parent that leads back to this object".to_string()
+            } else {
+                format!("a chain of more than {MAX_GROUP_DEPTH} groups")
+            };
+            sink.push_hint(
+                diag::PARENT,
+                pointer,
+                found,
+                &format!("groups nested at most {MAX_GROUP_DEPTH} deep, with no cycle"),
+                "flatten the groups or move the child to a group higher up".to_string(),
+            );
+            parents[i] = None;
+        }
+    }
+    parents
 }
 
 fn layer(v: &Value, p: &str, sink: &mut Sink) -> Option<i32> {
@@ -1314,6 +1480,10 @@ fn load_value(
         Prop::Scale => {
             json::number_in(v, pointer, sink, 0.0, 100.0, "a scale from 0 to 100").map(Val::Num)
         }
+        Prop::Translate => point::<3>(v, pointer, sink).map(Val::V3),
+        Prop::Rotate => {
+            json::number_in(v, pointer, sink, -36000.0, 36000.0, ROTATE_RANGE).map(Val::Num)
+        }
         Prop::Base | Prop::CamPosition | Prop::CamTarget => {
             point::<3>(v, pointer, sink).map(Val::V3)
         }
@@ -1665,7 +1835,11 @@ fn build_tracks(
                     quote(prop.name()),
                     quote(slots[i].id.as_deref().unwrap_or("?"))
                 ),
-                slots[i].shape.as_ref().and_then(|s| base_prop(s, prop)),
+                match (&slots[i].group, &slots[i].shape) {
+                    (Some(g), _) => base_group_prop(g, prop),
+                    (None, Some(s)) => base_prop(s, prop),
+                    (None, None) => None,
+                },
             ),
             Target::Camera => (
                 format!("{} of the camera", quote(prop.name())),

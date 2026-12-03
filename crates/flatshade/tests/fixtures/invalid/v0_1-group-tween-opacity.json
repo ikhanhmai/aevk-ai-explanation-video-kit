@@ -1,0 +1,77 @@
+{
+  "format": "flatshade/0.1",
+  "meta": {
+    "width": 64,
+    "height": 64,
+    "duration": 2.0,
+    "fps": 30
+  },
+  "style": {
+    "background": "#10142e",
+    "outline": {
+      "color": "#0b0d22",
+      "px": 1.5
+    }
+  },
+  "camera": {
+    "fov": 30,
+    "position": [
+      0,
+      0,
+      30
+    ],
+    "target": [
+      0,
+      0,
+      0
+    ],
+    "near": 1,
+    "far": 200
+  },
+  "objects": [
+    {
+      "id": "a",
+      "type": "group",
+      "pivot": [
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "id": "plate",
+      "type": "polygon",
+      "z": 0,
+      "profile": [
+        [
+          1,
+          1
+        ],
+        [
+          2,
+          1
+        ],
+        [
+          2,
+          2
+        ],
+        [
+          1,
+          2
+        ]
+      ],
+      "fill": "#c9ced6",
+      "parent": "a"
+    }
+  ],
+  "timeline": [
+    {
+      "do": "tween",
+      "target": "a",
+      "prop": "opacity",
+      "to": 0.5,
+      "at": 0,
+      "dur": 1
+    }
+  ]
+}

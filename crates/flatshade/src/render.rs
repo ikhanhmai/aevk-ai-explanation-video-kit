@@ -521,8 +521,15 @@ impl Renderer {
                 let extra = &mut self.extra[ei];
                 extra.tri0 = g.stris.len();
                 scr.clear();
+                // the groups the object follows move its vertices before the camera sees them
+                let xf = ev.xf.get(ei).copied().flatten();
+                let place = |p: [f64; 3]| xf.map_or(p, |x| x.apply(p));
                 for t in &mesh.tris {
-                    let c = [to_cam(t.p[0]), to_cam(t.p[1]), to_cam(t.p[2])];
+                    let c = [
+                        to_cam(place(t.p[0])),
+                        to_cam(place(t.p[1])),
+                        to_cam(place(t.p[2])),
+                    ];
                     let mut out = Clipped {
                         n: 0,
                         p: [[0.0; 3]; 4],
@@ -598,7 +605,9 @@ impl Renderer {
                             extra.area += area2(p[0], p[1], p[2]).abs() / 2.0;
                             if capture {
                                 let vertex = |k: usize| {
-                                    let [wx, wy] = to_world_xy(cl.cv[idx[k]]);
+                                    let at = to_world_xy(cl.cv[idx[k]]);
+                                    // gradients are measured in the object's own plane
+                                    let [wx, wy] = xf.map_or(at, |x| x.unapply_xy(at));
                                     [p[k][0], p[k][1], p[k][2] - bias, cl.cv[idx[k]].w, wx, wy]
                                 };
                                 exported.push(ExportTri {

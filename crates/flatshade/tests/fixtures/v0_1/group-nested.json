@@ -1,0 +1,126 @@
+{
+  "format": "flatshade/0.1",
+  "meta": {
+    "width": 64,
+    "height": 64,
+    "duration": 2.0,
+    "fps": 30
+  },
+  "style": {
+    "background": "#10142e",
+    "outline": {
+      "color": "#0b0d22",
+      "px": 1.5
+    }
+  },
+  "camera": {
+    "fov": 30,
+    "position": [
+      0,
+      0,
+      30
+    ],
+    "target": [
+      0,
+      0,
+      0
+    ],
+    "near": 1,
+    "far": 200
+  },
+  "objects": [
+    {
+      "id": "arm",
+      "type": "group",
+      "pivot": [
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "id": "hand",
+      "type": "group",
+      "pivot": [
+        2,
+        0,
+        0
+      ],
+      "parent": "arm",
+      "translate": [
+        2,
+        0,
+        0
+      ]
+    },
+    {
+      "id": "tip",
+      "type": "polygon",
+      "z": 0,
+      "profile": [
+        [
+          1.5,
+          -0.5
+        ],
+        [
+          2.5,
+          -0.5
+        ],
+        [
+          2.5,
+          0.5
+        ],
+        [
+          1.5,
+          0.5
+        ]
+      ],
+      "fill": "#c9ced6",
+      "parent": "hand"
+    },
+    {
+      "id": "anchor",
+      "type": "polygon",
+      "z": -1,
+      "profile": [
+        [
+          -4,
+          -4
+        ],
+        [
+          -2,
+          -4
+        ],
+        [
+          -2,
+          -2
+        ],
+        [
+          -4,
+          -2
+        ]
+      ],
+      "fill": "#2ec4b6"
+    }
+  ],
+  "timeline": [
+    {
+      "do": "tween",
+      "target": "arm",
+      "prop": "rotate",
+      "to": 90,
+      "at": 0,
+      "dur": 1,
+      "ease": "linear"
+    },
+    {
+      "do": "tween",
+      "target": "hand",
+      "prop": "scale",
+      "to": 2,
+      "at": 0,
+      "dur": 1,
+      "ease": "linear"
+    }
+  ]
+}
