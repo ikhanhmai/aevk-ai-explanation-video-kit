@@ -26,7 +26,8 @@ export function makeProfileDir() {
 /** Records a started browser so that every exit path removes it. */
 export function trackBrowser(pid, dir) {
   const pidFile = `${dir}.pid`;
-  writeFileSync(pidFile, JSON.stringify({ driverPid: process.pid, chromePid: pid, dir }) + "\n");
+  // "wx" refuses to follow or replace anything already at that path, such as a link planted in a shared /tmp.
+  writeFileSync(pidFile, JSON.stringify({ driverPid: process.pid, chromePid: pid, dir }) + "\n", { flag: "wx" });
   tracked.set(pid, { dir, pidFile });
 }
 
