@@ -11,6 +11,10 @@ are flatshade's, composited by the caller.
 ```text
 flatshade-gl still <scene.json> [--look look.json] --at t1,t2 --out dir|file.png [--ids] [--size WxH]
 flatshade-gl hash  <scene.json> [--look look.json] [--order forward|reverse|shuffle|neighbour] [--frames a-b] [--size WxH]
+flatshade-gl render <scene.json> [--look look.json] --raw [--frames a:b] [--chrome path] [--timeout-frame S]
+                    [--reload-every N] [--expect-gpu REGEX] [--allow-software] [--json-report F] [--hashes F]
+flatshade-gl verify-order <scene.json> [--look look.json] [--sample N]
+flatshade-gl reap [--dry-run]
 ```
 
 - `still` writes `still_<t>.png` per time (three decimals, as `flatshade still`) and prints the path, the time, the
@@ -23,6 +27,61 @@ flatshade-gl hash  <scene.json> [--look look.json] [--order forward|reverse|shuf
 - `--size` renders at another size; lengths the scene gives in pixels scale by the change in height, as in flatshade.
 - Exit codes: 0 done, 1 the scene, the look or the GPU was refused or rendering failed (the scene's diagnostics, or
   the look's pointers, are printed), 2 bad usage.
+
+## The capture driver: `render`, `verify-order`, `reap`
+
+`render` draws every frame of a scene in one pinned browser and writes raw RGBA to standard output: `frames *
+width * height * 4` bytes in frame order and nothing else, the contract of `flatshade render --raw`, so an encoder
+reads it from a pipe. Standard error carries progress lines and ends with one JSON report. The command writes no
+file except `--json-report` and `--hashes`; write the video to a `.part` file and rename it on success.
+
+```sh
+flatshade-gl render scene.json --look look.json --raw 2>report.log | ffmpeg -f rawvideo -pix_fmt rgba -s 1080x1920 -r 30 -i - out.mp4
+```
+
+| Exit | Meaning |
+|---|---|
+| 0 | Every frame was written. |
+| 1 | The scene or look is invalid (the diagnostics are printed and are in the report). |
+| 2 | The environment failed: no usable GPU, a renderer that does not match `--expect-gpu` or is a software rasteriser, Chrome missing or not the pinned version, the sentinel frame differs from its golden, a timeout, a lost WebGL context, a blank frame, or a closed output. |
+| 3 | An internal error. |
+| 64 | Bad usage. |
+
+- **Frames.** The count is the scene's own, never a default. `--frames a:b` draws frames `a` up to but not including
+  `b` (either side may be left out) and only narrows the range; frame `i` shows the time `i / fps`.
+- **Browser.** The Chrome for Testing build pinned in `package.json`; another version is refused unless `--chrome`
+  names an executable. The version, the GPU string, three.js, the SHA-256 of the wasm module and of the look are in
+  the report.
+- **GPU.** The renderer string must match `--expect-gpu` (default: an Apple GPU on Metal, in either word order) and
+  SwiftShader, llvmpipe and lavapipe are refused unless `--allow-software` is given. Before the scene, a fixed
+  sentinel frame (`src/sentinel-frame.json`) is drawn and its hash compared with the golden filed under the Chrome
+  version and GPU string; a mismatch exits 2 and prints both hashes. A browser and GPU pair with no golden is
+  reported as `unverified` with a warning. `render --print-sentinel` prints the hash to file a golden for a new
+  machine.
+- **Blank and lost frames.** The page asks flatshade's geometry whether any triangle reaches the frame; a frame with
+  geometry in view that comes out as one colour exits 2, and so does an empty id pass on every 100th frame. A frame
+  with nothing in view renders the background and is fine. A `webglcontextlost` event fails the next frame.
+- **Timeouts.** Launch 30 s, scene load 30 s, `--timeout-frame` (default 10 s) for each frame of a batch of four,
+  and `frames * 0.5 s + 60 s` for the whole run. A timeout kills the browser and exits 2.
+- **Orphans.** The browser runs in its own process group with a profile directory
+  `$TMPDIR/flatshade-gl-<driver pid>-<random>` and a `<dir>.pid` file. On exit, SIGINT, SIGTERM, SIGHUP, an uncaught
+  error or a closed output the group gets SIGTERM, SIGKILL after 3 s, and the directory is removed. If the driver
+  itself is killed with SIGKILL, `flatshade-gl reap` stops the browsers whose `--user-data-dir` starts with
+  `flatshade-gl-<pid>-` and whose driver `<pid>` is no longer running, and removes their directories; it touches
+  nothing else. `--dry-run` only lists them.
+- **Memory.** The page is reloaded every `--reload-every` frames (default 3000; the 9,000-frame soak grew memory 3
+  to 7% without a reload) and the sentinel is drawn again. A frame does not depend on history, so this changes no byte.
+- **Capture path.** Frames are drawn on the main thread, snapshotted, and encoded as PNG by four workers that POST
+  them to the local page server; the driver decodes them to RGBA. The decoded bytes equal the player's own read-back
+  (the tests compare the hashes). Cost is in the report: `msPerFrame` is the mean over the frame loop and p50 and
+  p95 over batches of four frames, measured between finished batches, so it includes decoding and writing.
+- **Report.** One line of JSON: `exit` (code, reason, message, diagnostics), `versions`, `gpu`, `sentinel`,
+  `sceneFrames`, `frames`, `wallMs`, `msPerFrame`, `reloads`, and `frameSha256` (one SHA-256 of the RGBA bytes per
+  frame when `--hashes F` is given; the file `F` has `<frame> <sha256>` lines).
+
+`verify-order` draws `--sample N` frames (default 12, spread over the scene) forward, in reverse, shuffled with a
+fixed seed, and each straight after its neighbour, each order in a fresh browser, and prints a JSON document with
+the hashes compared. It exits 0 when they are identical and 2 when they are not.
 
 ## Setup
 
@@ -98,7 +157,10 @@ cargo when `target/release/flatshade` is missing; `FLATSHADE_BIN` overrides):
 - with the empty look, the interiors of opaque flat faces equal the CPU render's bytes exactly;
 - order independence over 60 frames with every pass on, and the count check above;
 - the cost of every pass on a 400-object 1920x1080 scene (`FLATSHADE_GL_FRAME_BUDGET_MS`, default 25);
-- the command line: hash lines, stills, exit codes.
+- the command line: hash lines, stills, exit codes;
+- the capture driver: output size and bytes against the player's own hashes, `--frames`, reloads, the sentinel,
+  a lost context, the GPU, timeout, invalid scene, closed output and SIGTERM failure modes with a check after every
+  test that no browser is left, `reap` with a stand-in process and after a SIGKILL, and `verify-order`.
 
 The GPU tests need a Mac with Metal; CI runs only the schema, codec and licence checks.
 
