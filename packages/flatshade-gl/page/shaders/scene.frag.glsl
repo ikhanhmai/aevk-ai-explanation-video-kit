@@ -36,7 +36,7 @@ vec3 paintColour(int paint, vec2 world) {
   float k;
   if (head.x < 0.5) {
     vec2 d = geom.zw - geom.xy;
-    k = dot(world - geom.xy, d) / dot(d, d);
+    k = dot(world - geom.xy, d) / max(dot(d, d), 1e-12);
   } else {
     k = length(world - geom.xy) / geom.z;
   }
