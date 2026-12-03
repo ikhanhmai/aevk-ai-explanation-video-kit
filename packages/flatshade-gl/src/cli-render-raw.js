@@ -97,15 +97,25 @@ function frameRange(spec, total) {
 }
 
 /** True when every pixel equals the first one: what a cleared or failed canvas looks like. */
-function isUniform(data) {
+export function isUniform(data) {
   const px = new Uint32Array(data.buffer, data.byteOffset, data.length >> 2);
   const first = px[0];
   for (let i = 1; i < px.length; i++) if (px[i] !== first) return false;
   return true;
 }
 
-/** Renders. `io` is { stdout, stderr } for tests. Resolves to the exit code. */
-export async function renderRaw(argv, io = { stdout: process.stdout, stderr: process.stderr }) {
+/**
+ * A frame with geometry in view is blank when it is one colour and the id pass finds no entity in it.
+ * A single colour alone is not a failure: a full-frame colour card, or an object filled with the
+ * background colour and no outline, is one colour on purpose, and its id pass is not empty.
+ * `hasEntities` is asked only for a uniform frame.
+ */
+export async function isBlankFrame(data, hasEntities) {
+  return isUniform(data) && !(await hasEntities());
+}
+
+/** Renders. `io` is { stdout, stderr } for tests; `deps` swaps the browser session for tests. Resolves to the exit code. */
+export async function renderRaw(argv, io = { stdout: process.stdout, stderr: process.stderr }, deps = { openCaptureSession, runSentinel }) {
   installCleanupHandlers();
   const started = Date.now();
   const log = (line) => io.stderr.write(line + "\n");
@@ -134,8 +144,8 @@ export async function renderRaw(argv, io = { stdout: process.stdout, stderr: pro
     const parsed = parseRenderArgs(argv);
     opts = parsed.opts;
     if (opts["print-sentinel"]) {
-      state.session = await openCaptureSession({ chromePath: opts.chrome, expectGpu: opts["expect-gpu"], allowSoftware: true });
-      const result = await runSentinel(state.session);
+      state.session = await deps.openCaptureSession({ chromePath: opts.chrome, expectGpu: opts["expect-gpu"], allowSoftware: true });
+      const result = await deps.runSentinel(state.session);
       io.stdout.write(JSON.stringify(result) + "\n");
       return 0;
     }
@@ -152,14 +162,14 @@ export async function renderRaw(argv, io = { stdout: process.stdout, stderr: pro
     state.lookHash = sha256Hex(JSON.stringify(lookJson));
     io.stdout.on("error", (e) => abort(new EnvironmentError("stdout", `standard output was closed: ${e.code ?? e.message}`)));
 
-    const session = await openCaptureSession({
+    const session = await deps.openCaptureSession({
       chromePath: opts.chrome,
       expectGpu: opts["expect-gpu"],
       allowSoftware: Boolean(opts["allow-software"]),
     });
     state.session = session;
     const prepare = async () => {
-      state.sentinel = await runSentinel(session);
+      state.sentinel = await deps.runSentinel(session);
       if (state.sentinel.status === "unverified") log(`warning: no sentinel golden for "${state.sentinel.key}"; the browser and GPU are unverified`);
       const info = await session.loadScene({ sceneText, lookJson });
       await session.startWorkers(WORKERS);
@@ -176,10 +186,20 @@ export async function renderRaw(argv, io = { stdout: process.stdout, stderr: pro
     const frameBytes = info.width * info.height * 4;
     const startBatch = (batch) => {
       const cancel = arm(opts.timeoutFrame * 1000 * batch.length, "timeout", `a frame took longer than --timeout-frame ${opts.timeoutFrame} s`);
-      return session
+      const running = session
         .capture(batch.map((index) => ({ t: index / info.fps, index })), WORKERS)
         .then((visible) => ({ visible }))
         .finally(cancel);
+      // A batch runs ahead of the loop that awaits it. If the loop fails first, closing the browser
+      // rejects this one with nobody listening; the loop's own failure is what gets reported.
+      running.catch(() => {});
+      return running;
+    };
+    const hasEntities = (index) => async () => {
+      // the id pass redraws the page, so the batch that runs ahead must be finished first
+      await pending.catch(() => {});
+      const b64 = await session.call("idPass", index / info.fps, index);
+      return Buffer.from(b64, "base64").some((v) => v !== 0);
     };
     const writeFrame = async (buf) => {
       if (state.abort) throw state.abort;
@@ -242,7 +262,9 @@ export async function renderRaw(argv, io = { stdout: process.stdout, stderr: pro
         if (!png) throw new EnvironmentError("blank-frame", `frame ${index} never reached the driver`);
         const image = decodePng(png);
         if (image.data.length !== frameBytes) throw new Error(`frame ${index} has ${image.data.length} bytes, expected ${frameBytes}`);
-        if (result.visible[j] && isUniform(image.data)) throw new EnvironmentError("blank-frame", `frame ${index} has geometry in view but is a single colour`);
+        if (result.visible[j] && (await isBlankFrame(image.data, hasEntities(index)))) {
+          throw new EnvironmentError("blank-frame", `frame ${index} has geometry in view but is a single colour with an empty id pass`);
+        }
         if (opts.hashes) state.hashes.push(sha256Hex(image.data));
         await writeFrame(Buffer.from(image.data.buffer, image.data.byteOffset, image.data.length));
         state.frames += 1;
