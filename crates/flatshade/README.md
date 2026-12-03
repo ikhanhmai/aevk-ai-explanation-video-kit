@@ -524,6 +524,10 @@ So a 0.1 scene with a gradient renders exactly like the 0.0 scene in which the g
 as its mean colour and the other keys are left out. A renderer that can draw the keys, such as a
 GPU backend, reads them from the geometry export below.
 
+`packages/flatshade-gl` is such a renderer: it loads the same scene through the WebAssembly build of this crate, so the triangles
+are flatshade's own, and draws the gradients, `emit` and `soft` in headless Chrome on a Mac GPU. Its output is its own, not
+flatshade's bytes; `flatshade` stays the default, runs everywhere and keeps the frame hashes the CI compares across systems.
+
 ### Geometry export
 
 `frame_geometry(&scene, t, &GeometryOptions)` returns the projected, clipped, depth-biased

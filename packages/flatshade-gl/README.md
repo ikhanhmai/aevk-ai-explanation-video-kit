@@ -8,6 +8,25 @@ interprets a scene itself, so the loader, the timeline and the diagnostics are f
 No house look lives here: a look is data the caller supplies. Text is not drawn: labels and captions
 are flatshade's, composited by the caller.
 
+## What it needs, and what it promises
+
+- **A Mac with a GPU.** The frames are drawn by Metal through ANGLE in Chrome for Testing. Linux and Windows machines,
+  and any machine without a hardware GPU, are not supported: the driver refuses a software rasteriser (SwiftShader,
+  llvmpipe, lavapipe) unless `--allow-software` is given, and then the frames are close to the GPU's but not equal
+  (see "Software rendering" below). Node 22 or newer, Chrome for Testing as pinned in `package.json` (downloaded by
+  `npm run install-chrome`, never bundled), and for a film the `ffmpeg` that encodes the raw frames.
+- **Determinism has a scope.** On one machine, with the pinned Chrome and the same GPU driver, a frame is the same
+  bytes whatever was drawn before it: forward, reverse and shuffled renders hash equal, and `verify-order` checks it.
+  Across machines, drivers or Chrome builds the bytes can differ and the claim becomes a similarity one: the same
+  picture to within a PSNR you measure (the studio files a PSNR floor of 50 dB with a written cause when it accepts
+  a difference). A golden frame belongs to one Chrome, one GPU string, one three.js, one geometry module and one look.
+- **It is not part of the "one binary" path.** `flatshade` alone, on any machine and operating system, renders a
+  scene to the same bytes everywhere (CI compares frame hashes on four systems). `flatshade-gl` is a second, opt-in
+  renderer for scenes in format `flatshade/0.1` that want gradients, glow and soft edges; a film chooses it with one
+  line in its bible, and without that line nothing in this package runs.
+- **What CI covers.** The look schema, the PNG codec, the report document, the frame sampling and the `reap` logic
+  run on Linux with no GPU. The GPU tests run on a Mac (`npm test`), and the CI has no Mac GPU runner for them.
+
 ```text
 flatshade-gl still <scene.json> [--look look.json] --at t1,t2 --out dir|file.png [--ids] [--size WxH]
 flatshade-gl hash  <scene.json> [--look look.json] [--order forward|reverse|shuffle|neighbour] [--frames a-b] [--size WxH]
@@ -146,12 +165,21 @@ edges), feather and haze, bloom, grade, then resolve to the output size with the
 
 The hashes are for one machine and one Chrome: a SwiftShader fallback gives different bytes.
 
+### Software rendering
+
+`--allow-software` lets the driver run when the browser reports a software renderer, for example when `--chrome` names a
+wrapper that starts Chrome with `--use-angle=swiftshader --use-gl=angle --enable-unsafe-swiftshader`. It is for
+checking and for a machine with no GPU, not for a film: the sentinel frame has no golden for it (the report says
+`unverified`), the frames are not the Mac's bytes, and a frame takes about a second where the GPU takes well under
+a tenth. The studio measured one chapter on the same Mac and records the time and the PSNR against the GPU frames in
+its own notes; the driver itself never falls back silently.
+
 ## Tests
 
 `npm test` (needs the Chrome and the wasm package above, and the native `flatshade` command, which it builds with
 cargo when `target/release/flatshade` is missing; `FLATSHADE_BIN` overrides):
 
-- look schema and PNG codec (no GPU: `npm run test:no-gpu`);
+- look schema, PNG codec, the report document, the frame sample and the `reap` logic (no GPU: `npm run test:no-gpu`);
 - the GL id pass at 1x against `flatshade still --ids --samples 1` on three scenes, at least 99.5% equal pixels per
   frame; text pixels and overlay-only stacks (see `test/support/agreement.mjs`) are left out and reported;
 - with the empty look, the interiors of opaque flat faces equal the CPU render's bytes exactly;
@@ -162,7 +190,8 @@ cargo when `target/release/flatshade` is missing; `FLATSHADE_BIN` overrides):
   a lost context, the GPU, timeout, invalid scene, closed output and SIGTERM failure modes with a check after every
   test that no browser is left, `reap` with a stand-in process and after a SIGKILL, and `verify-order`.
 
-The GPU tests need a Mac with Metal; CI runs only the schema, codec and licence checks.
+The GPU tests need a Mac with Metal. CI runs the no-GPU tests and the licence allow-list on Linux, and builds the wasm
+module and compares its geometry with the native build's digests (`crates/flatshade-wasm/tests/smoke.mjs`).
 
 ## Licences
 
