@@ -457,11 +457,11 @@ chunk is then shown until the scene ends.
 ## The scene format: flatshade/0.1
 
 `"flatshade/0.1"` is `flatshade/0.0` plus optional keys for a look that needs a GPU: gradient fills,
-`emit`, `soft` and an outline written per object. (`group`, rigid transforms, is planned and is
-not read yet: it is an unknown key.) Every other rule is the same, and the loader is as strict as
-before. A 0.0 scene renders to the same bytes as ever, and the 0.1 keys in a scene that says
-`flatshade/0.0` are rejected (FS0003 for `emit` and `soft`, FS0005 for an outline object, FS0102 for
-a gradient): an old file cannot drift into new meaning.
+`emit`, `soft`, an outline written per object, and the object type `group` with the `parent` key
+(rigid transforms, below). Every other rule is the same, and the loader is as strict as before. A
+0.0 scene renders to the same bytes as ever, and the 0.1 keys in a scene that says `flatshade/0.0`
+are rejected (FS0003 for `emit`, `soft` and `parent`, FS0005 for an outline object, FS0102 for a
+gradient, FS0107 for the type `group`): an old file cannot drift into new meaning.
 
 | Key | On | Value |
 |---|---|---|
@@ -474,6 +474,39 @@ A `tween` of `fill` may animate between two paints of the same shape (`linear` o
 same number of stops: the points, the radius, and every offset and colour are interpolated. Any other
 pairing (a colour and a paint, two shapes, two stop counts) is FS0202. `emit`, `soft` and `outline`
 are not animated.
+
+### Groups
+
+A `group` moves, turns and scales other objects as one rigid part. It has no geometry, draws
+nothing and is not an entity (it has no id in the id buffer and no line in `check`); its members
+are. Its id shares the namespace of the objects, so a timeline event can aim at it.
+
+| Key | Value |
+|---|---|
+| `id`, `type: "group"` | As for any object. |
+| `pivot` | `[x, y, z]`, required: the point in the group's own space that scaling and rotation keep fixed. |
+| `translate` | `[x, y, z]`, default `[0, 0, 0]`. |
+| `rotate` | Degrees about the z axis through the pivot, default 0, from -36000 to 36000. Positive turns counter-clockwise as seen from the camera side (+z). |
+| `scale` | Uniform, 0 to 100, default 1. A scale of 0 collapses the members to nothing, so they are not drawn (and `check` reports a member that is never drawn). |
+| `parent` | On any object except a label, and on a group: the id of the group it follows. |
+
+A point of a member goes through its group's transform in this order: scale about the pivot, rotate
+about the pivot, translate. A group with a `parent` is itself moved by its parent, so a chain applies
+innermost first: the member's own group, then that group's parent, and so on. Chains are at most 4
+groups deep and have no cycle; a `parent` that is not the id of a group, a cycle and a chain that
+is too deep are FS0113. A label cannot have a `parent`, because text is placed in screen space and
+no group moves it (FS0114). Only rotation about z exists: the look is 2.5D, and the pivot's z
+matters only for `scale`, which is uniform in all three axes.
+
+`tween` animates `translate`, `rotate` and `scale` of a group. A rotation interpolates its angle, so
+a quarter turn in a second passes through 45 degrees at half a second with its corners on a circle
+around the pivot, not on the chord. A `scale` of 0 is allowed, so that a part can vanish and
+reappear.
+
+The transform is applied to the vertices before projection, in the one code path the CPU renderer
+and the geometry export share, so both draw it and `check` sees it. A gradient stays attached to
+its object: `u` and `v` of the export are the object's own plane, not the moved one. A member's
+`outline` width is not scaled.
 
 ### How flatshade draws a 0.1 scene
 
@@ -564,6 +597,8 @@ written as `\u{...}`; the JSON document carries the values as they are.
 | FS0110 | The camera position equals its target, or `far` is not beyond `near`. |
 | FS0111 | A colour carries transparency where only opaque colours are supported. |
 | FS0112 | An arrow, cylinder or prism has no extent. |
+| FS0113 | A `parent` that names no group, a cycle of groups, or groups nested deeper than 4. |
+| FS0114 | A label with a `parent`. |
 | FS0201 | A timeline event names an object that does not exist. |
 | FS0202 | A property that cannot be animated on that kind of object. |
 | FS0203 | An easing name the format does not define. |
@@ -653,7 +688,8 @@ nothing beyond that scene has been compared. Encoded video is outside this crate
 ## What it does not do yet
 
 - No video encoding and no audio. `render --raw` is meant to be piped into an encoder.
-- No object hierarchy, attachment of one object to another, named states, particles or fluids.
+- No named states, particles or fluids. Objects can follow a group (format 0.1), which moves and
+  rotates about z and scales them rigidly, but there is no 3D rotation, shear or follow-a-path.
 - No textures, lighting or shadows on objects. Gradients, glow and feathering are format 0.1 keys
   that this renderer draws in a degraded way (see above); outlines have one width and one colour
   per scene.
