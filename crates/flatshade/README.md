@@ -121,6 +121,13 @@ stills/still_5.800.png  t=5.8  1080x1920  sha256 ff0d258d0be7e9068b5888d8cfbcc09
 
 The hash is the SHA-256 of the frame's RGBA bytes, not of the PNG file.
 
+`--ids <file.png>` also writes the frame's entity-id buffer, which is what `check` reads and what a
+GPU renderer's id pass is compared with. It needs exactly one time. Value 0 is the background and
+value `n` is the n-th entity of the table written beside the PNG (the same name with `.json`:
+`encoding`, `width`, `height`, `t` and `entities`, each with `value`, `id`, `kind` and `drawn`).
+With up to 255 entities the PNG is indexed with 8 bits and a palette of distinct colours, so it can
+be looked at as it is; with more it is 16-bit grayscale.
+
 ### render
 
 Renders every frame of the scene, in parallel, and writes them in order: PNG files into a
@@ -447,6 +454,87 @@ would be seen for one frame or not at all, and is rejected (FS0304). In a scene 
 a chunk starts at 0. The `end` of a chunk may lie after the end of the scene, by any amount; the
 chunk is then shown until the scene ends.
 
+## The scene format: flatshade/0.1
+
+`"flatshade/0.1"` is `flatshade/0.0` plus optional keys for a look that needs a GPU: gradient fills,
+`emit`, `soft` and an outline written per object. (`group`, rigid transforms, is planned and is
+not read yet: it is an unknown key.) Every other rule is the same, and the loader is as strict as
+before. A 0.0 scene renders to the same bytes as ever, and the 0.1 keys in a scene that says
+`flatshade/0.0` are rejected (FS0003 for `emit` and `soft`, FS0005 for an outline object, FS0102 for
+a gradient): an old file cannot drift into new meaning.
+
+| Key | On | Value |
+|---|---|---|
+| `fill` as a paint | `prism`, `polygon`, `arrow` | An object instead of a colour: either `linear` with `from` and `to` (`[x, y]` in the object's plane, which is world x and y) or `radial` with `center` (`[x, y]`) and `radius` (above 0), and `stops`: 2 to 6 pairs `[offset, colour]`, offsets from 0 to 1 that never decrease, colours opaque (FS0111 otherwise). Before the first stop and after the last the ramp keeps that stop's colour. A prism's gradient paints its front face; its sides and back keep `sideFill`, or the paint's mean when there is none. A `cylinder` has no plane to measure a gradient in and keeps a plain colour. |
+| `emit` | `prism`, `polygon`, `cylinder`, `arrow` | 0 to 1, default 0: how much the object feeds a glow or bloom pass. |
+| `soft` | the same | 0 to 64, default 0: edge feather in pixels, at the scene's own size. |
+| `outline` as an object | the same | `{"color": "#rrggbb", "px": 0.5 to 8}` instead of `true` or `false`: this object's own outline colour and width. |
+
+A `tween` of `fill` may animate between two paints of the same shape (`linear` or `radial`) and the
+same number of stops: the points, the radius, and every offset and colour are interpolated. Any other
+pairing (a colour and a paint, two shapes, two stop counts) is FS0202. `emit`, `soft` and `outline`
+are not animated.
+
+### How flatshade draws a 0.1 scene
+
+flatshade has no gradients, glow or feathering. It draws a 0.1 scene so that everything still
+renders, validates, checks and gives an id buffer, and the pixels do not pretend to be more than
+they are:
+
+- A gradient is drawn as one colour: the mean of its ramp over offsets 0 to 1, weighted by the
+  spacing of the stops (a ramp flat before the first stop and after the last), rounded to a whole
+  sRGB level.
+- `emit` and `soft` are accepted and ignored.
+- An outline written on one object is drawn with the scene's outline, as `true`.
+
+So a 0.1 scene with a gradient renders exactly like the 0.0 scene in which the gradient is written
+as its mean colour and the other keys are left out. A renderer that can draw the keys, such as a
+GPU backend, reads them from the geometry export below.
+
+### Geometry export
+
+`frame_geometry(&scene, t, &GeometryOptions)` returns the projected, clipped, depth-biased
+triangles of one frame without rasterising them, and `GeometryExporter` does the same into reused
+buffers. It runs the code `render_frame` draws from, so both agree on what is in a frame: the
+loader and its diagnostics, the timeline at time `t`, the meshes, the clipping at the near plane and
+the layer depth bias. The result, a `FrameGeometry`:
+
+- `vertices`: `f32`, six per vertex and three vertices per triangle: `x`, `y` in pixels (y down),
+  `z` NDC depth with the layer bias applied (smaller is nearer), `w` distance along the view
+  direction (for perspective-correct interpolation), and `u`, `v` the world x and y of the vertex,
+  which is where a gradient is measured;
+- `triangle_faces` and `faces`: the face of each triangle, and per face its entity, colour, alpha,
+  whether it is on the overlay plane and its paint. Opaque triangles come first, then the overlay
+  triangles in file order; `face_words()` packs the table into `u32` words;
+- `entities`: per object (and the captions) its `id`, kind, whether it is in the frame, `outline`,
+  its own outline style, `emit` and `soft`. Entity `n` is value `n + 1` of the id buffer. Labels and
+  captions have no triangles: text is not part of the geometry and is drawn by the CPU renderer;
+- `paints`: the gradients of the frame, as evaluated at `t`;
+- the background and scene outline, with `soft` and outline widths already scaled to the frame
+  size, as `render_frame` scales them.
+
+Where flatshade keeps only one translucent layer per sample, the triangles of every translucent
+object are in the export in file order, and a renderer may blend all of them.
+
+The export has no history: a time asked for after another gives the same result as asked for first.
+`tables_json()` gives everything but the triangles and the face table as JSON.
+
+### WebAssembly
+
+The crate `flatshade-wasm` wraps the export for a page: `load(json)` returns a handle or throws the
+diagnostics as a JSON array, and `handle.geometry(t, width, height)` fills buffers that
+`vertices()`, `triangle_faces()`, `face_words()` and `tables_json()` return. Build it with the
+`wasm-bindgen` command line tool of exactly the version of the `wasm-bindgen` crate in
+`crates/flatshade-wasm/Cargo.toml`:
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.130 --locked
+cargo build -p flatshade-wasm --target wasm32-unknown-unknown --release
+wasm-bindgen --target web --out-dir pkg target/wasm32-unknown-unknown/release/flatshade_wasm.wasm
+node crates/flatshade-wasm/tests/smoke.mjs   # wasm geometry equals the native digests
+```
+
 ## Diagnostics
 
 Codes are stable. `FS00xx` is about JSON and structure, `FS01xx` about values, `FS02xx` about the
@@ -464,7 +552,7 @@ written as `\u{...}`; the JSON document carries the values as they are.
 | FS0003 | A key the format does not define. |
 | FS0004 | A required key is missing. |
 | FS0005 | A value has the wrong JSON type or shape. |
-| FS0101 | `format` is not `"flatshade/0.0"`. |
+| FS0101 | `format` is neither `"flatshade/0.0"` nor `"flatshade/0.1"`. |
 | FS0102 | A colour is not `#rgb`, `#rrggbb` or `#rrggbbaa`. |
 | FS0103 | A number is outside its allowed range. |
 | FS0104 | Frame width or height is not a whole number from 1 to 4096. |
@@ -527,6 +615,9 @@ it renders every frame on a number of threads and hands the frames on in frame o
 `hash` commands). Nothing else in the library starts a thread, and the library reads no clock and
 no file.
 
+`frame_geometry` and `GeometryExporter` give the triangles of a frame without drawing them (see
+"Geometry export").
+
 Also in the library: `EXAMPLE_SCENE`, the text of `scenes/hydraulic-press.json`;
 `BUNDLED_FONT_LICENCE`, the licence text of the built-in fonts; and `Display` for a `Finding`,
 which gives the line `flatshade check` prints for it.
@@ -563,7 +654,8 @@ nothing beyond that scene has been compared. Encoded video is outside this crate
 
 - No video encoding and no audio. `render --raw` is meant to be piped into an encoder.
 - No object hierarchy, attachment of one object to another, named states, particles or fluids.
-- No gradients, textures, lighting or shadows on objects. Outlines have one width and one colour
+- No textures, lighting or shadows on objects. Gradients, glow and feathering are format 0.1 keys
+  that this renderer draws in a degraded way (see above); outlines have one width and one colour
   per scene.
 - One translucent layer per sample: where two translucent objects overlap, only one is blended.
 - Two faces that overlap in the same plane and layer flicker in a blocky pattern. Give one of them
