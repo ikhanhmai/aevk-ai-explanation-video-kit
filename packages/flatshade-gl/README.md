@@ -170,9 +170,11 @@ The hashes are for one machine and one Chrome: a SwiftShader fallback gives diff
 `--allow-software` lets the driver run when the browser reports a software renderer, for example when `--chrome` names a
 wrapper that starts Chrome with `--use-angle=swiftshader --use-gl=angle --enable-unsafe-swiftshader`. It is for
 checking and for a machine with no GPU, not for a film: the sentinel frame has no golden for it (the report says
-`unverified`), the frames are not the Mac's bytes, and a frame takes about a second where the GPU takes well under
-a tenth. The studio measured one chapter on the same Mac and records the time and the PSNR against the GPU frames in
-its own notes; the driver itself never falls back silently.
+`unverified`), the frames are not the Mac's bytes, and the driver's whole-run timeout (0.5 s a frame plus 60 s) is
+shorter than a software render of more than about 150 frames, so a long scene has to be drawn in `--frames` ranges.
+Measured once, on an M3 Ultra with SwiftShader through such a wrapper: a 304-frame 1080p scene took 466 s (1.53 s a
+frame) against 19.4 s on the GPU, and the frames were at least 49.8 dB (mean 52.7 dB) from the GPU's. The driver itself
+never falls back silently.
 
 ## Tests
 
