@@ -1327,3 +1327,139 @@ fn files_are_written_under_another_name_and_renamed_into_place() {
         ["frame_000000.png", "frame_000001.png", "still_0.500.png"]
     );
 }
+
+/// Decodes a PNG into (colour type, bit depth, width, height, bytes).
+fn decode_png(path: &Path) -> (png::ColorType, png::BitDepth, u32, u32, Vec<u8>) {
+    let decoder = png::Decoder::new(std::io::BufReader::new(std::fs::File::open(path).unwrap()));
+    let mut reader = decoder.read_info().unwrap();
+    let mut buf = vec![0; reader.output_buffer_size().unwrap()];
+    let info = reader.next_frame(&mut buf).unwrap();
+    buf.truncate(info.buffer_size());
+    (
+        info.color_type,
+        info.bit_depth,
+        info.width,
+        info.height,
+        buf,
+    )
+}
+
+#[test]
+fn still_ids_writes_the_id_buffer_as_an_indexed_png_with_its_table() {
+    let dir = scratch("ids-indexed");
+    let small = fixture_path("small.json");
+    let out = run_in(
+        &dir,
+        &[
+            "still", &small, "--at", "1.2", "--out", "s.png", "--ids", "ids.png",
+        ],
+    );
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    let (color, depth, w, h, bytes) = decode_png(&dir.join("ids.png"));
+    assert_eq!(
+        (color, depth),
+        (png::ColorType::Indexed, png::BitDepth::Eight)
+    );
+    let frame = render_frame(&fixture("small.json"), 1.2, &RenderOptions::default());
+    assert_eq!((w, h), (frame.width, frame.height));
+    let want: Vec<u8> = frame.ids.iter().map(|&id| id as u8).collect();
+    assert_eq!(bytes, want);
+
+    let table: Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("ids.json")).unwrap()).unwrap();
+    assert_eq!(table["encoding"], "indexed8");
+    let ids: Vec<&str> = table["entities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["ground", "block", "push", "term", "captions"]);
+    assert_eq!(table["entities"][1]["value"], 2);
+    assert_eq!(table["entities"][1]["kind"], "scenery");
+}
+
+#[test]
+fn still_ids_of_a_scene_with_many_entities_is_16_bit_grayscale() {
+    let dir = scratch("ids-gray16");
+    let objects: Vec<String> = (0..300)
+        .map(|i| {
+            let (x, y) = ((i % 20) as f64 * 1.5 - 14.0, (i / 20) as f64 * 1.5 - 11.0);
+            format!(
+                r##"{{"id":"p{i}","type":"polygon","z":0,"fill":"#4aa3df","profile":[[{x},{y}],[{},{y}],[{},{}]]}}"##,
+                x + 1.2,
+                x + 0.6,
+                y + 1.2
+            )
+        })
+        .collect();
+    let scene = format!(
+        r##"{{"format":"flatshade/0.0","meta":{{"width":160,"height":120,"duration":1,"fps":10}},
+        "style":{{"background":"#ffffff","outline":{{"color":"#111111","px":1}}}},
+        "camera":{{"fov":30,"position":[0,0,60],"target":[0,0,0]}},"objects":[{}]}}"##,
+        objects.join(",")
+    );
+    std::fs::write(dir.join("many.json"), &scene).unwrap();
+    let out = run_in(
+        &dir,
+        &[
+            "still",
+            "many.json",
+            "--at",
+            "0",
+            "--out",
+            "s.png",
+            "--ids",
+            "ids.png",
+        ],
+    );
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    let (color, depth, _, _, bytes) = decode_png(&dir.join("ids.png"));
+    assert_eq!(
+        (color, depth),
+        (png::ColorType::Grayscale, png::BitDepth::Sixteen)
+    );
+    let frame = render_frame(&parse(&scene), 0.0, &RenderOptions::default());
+    let want: Vec<u8> = frame.ids.iter().flat_map(|id| id.to_be_bytes()).collect();
+    assert_eq!(bytes, want);
+    assert!(
+        frame.ids.iter().any(|&id| id > 255),
+        "the test needs ids above 255"
+    );
+    let table: Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("ids.json")).unwrap()).unwrap();
+    assert_eq!(table["encoding"], "gray16");
+    assert_eq!(table["entities"].as_array().unwrap().len(), 300);
+}
+
+#[test]
+fn still_ids_needs_one_time_and_a_png_name() {
+    let dir = scratch("ids-usage");
+    let small = fixture_path("small.json");
+    for args in [
+        &[
+            "still", &small, "--at", "0,1", "--out", "o", "--ids", "ids.png",
+        ][..],
+        &[
+            "still", &small, "--at", "0", "--out", "o", "--ids", "ids.txt",
+        ][..],
+        &[
+            "still",
+            &small,
+            "--at",
+            "0",
+            "--out",
+            "o",
+            "--ids",
+            "missing/ids.png",
+        ][..],
+    ] {
+        let out = run_in(&dir, args);
+        assert_eq!(code(&out), 2, "{args:?}: {}", stderr(&out));
+    }
+    assert!(
+        entries(&dir).is_empty(),
+        "nothing is written: {:?}",
+        entries(&dir)
+    );
+}
