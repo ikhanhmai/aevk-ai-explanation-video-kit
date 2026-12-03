@@ -33,18 +33,14 @@ export function startPageServer() {
     try {
       const url = new URL(req.url, "http://127.0.0.1");
       if (req.method === "POST" && url.pathname === sinkPath) {
-        const chunks = [];
-        let size = 0;
-        for await (const c of req) {
-          size += c.length;
-          if (size > MAX_SINK_BYTES) {
-            res.writeHead(413, { connection: "close" }).end();
-            req.destroy();
-            return;
-          }
-          chunks.push(c);
+        const body = await readCapped(req, MAX_SINK_BYTES);
+        if (body === null) {
+          // Answer first, then close the socket once the answer is out, so the sender sees 413 and not a reset.
+          res.on("finish", () => req.destroy());
+          res.writeHead(413, { connection: "close" }).end();
+          return;
         }
-        uploads.set(url.searchParams.get("name") ?? "", Buffer.concat(chunks));
+        uploads.set(url.searchParams.get("name") ?? "", body);
         res.writeHead(204).end();
         return;
       }
@@ -75,5 +71,28 @@ export function startPageServer() {
         close: () => new Promise((r) => server.close(() => r())),
       });
     });
+  });
+}
+
+/** Reads a request body, or stops reading and resolves null as soon as it passes `limit` bytes. */
+function readCapped(req, limit) {
+  return new Promise((resolveBody, reject) => {
+    const chunks = [];
+    let size = 0;
+    const onData = (c) => {
+      size += c.length;
+      if (size > limit) {
+        req.off("data", onData);
+        req.off("end", onEnd);
+        req.pause();
+        resolveBody(null);
+        return;
+      }
+      chunks.push(c);
+    };
+    const onEnd = () => resolveBody(Buffer.concat(chunks));
+    req.on("data", onData);
+    req.on("end", onEnd);
+    req.on("error", reject);
   });
 }

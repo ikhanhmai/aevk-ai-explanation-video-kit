@@ -133,7 +133,7 @@ test("the sink takes a POST only at this run's token and refuses an oversized bo
     assert.equal(await post("/sink/wrong?name=frame-0", "x"), 405);
     assert.equal(await post(`/sink/${token}?name=frame-0`, "abc"), 204);
     assert.equal(server.uploads.get("frame-0").toString(), "abc");
-    const big = await post(`/sink/${token}?name=frame-1`, new Uint8Array(MAX_SINK_BYTES + 1)).catch(() => 413);
+    const big = await post(`/sink/${token}?name=frame-1`, new Uint8Array(MAX_SINK_BYTES + 1));
     assert.equal(big, 413);
     assert.ok(!server.uploads.has("frame-1"));
   } finally {
