@@ -38,7 +38,7 @@ vec3 paintColour(int paint, vec2 world) {
     vec2 d = geom.zw - geom.xy;
     k = dot(world - geom.xy, d) / max(dot(d, d), 1e-12);
   } else {
-    k = length(world - geom.xy) / geom.z;
+    k = length(world - geom.xy) / max(geom.z, 1e-6);
   }
   vec4 first = paintTexel(paint, 2);
   vec4 last = paintTexel(paint, 1 + count);
