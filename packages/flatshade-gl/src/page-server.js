@@ -1,6 +1,7 @@
 // A local static server for the player page, bound to 127.0.0.1 on a free port, plus a sink the
 // page POSTs PNG bytes to. Nothing else is reachable: only the page, its shaders, the look
 // validator, three.js and the wasm package are served.
+import { randomBytes } from "node:crypto";
 import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
 import { dirname, extname, join, resolve, sep } from "node:path";
@@ -15,15 +16,34 @@ const MOUNTS = [
   ["/", join(root, "page")],
 ];
 
-/** Starts the server. `uploads` maps the `name` of every POST to /sink to its bytes. */
+/** The most one POST to the sink may carry: one 4K PNG fits with room to spare. */
+export const MAX_SINK_BYTES = 64 * 1024 * 1024;
+
+/**
+ * Starts the server. The sink answers only at `/sink/<token>`, where the token is random per run and
+ * reaches the page through the `sink` query parameter of `url`, so another page in the same browser
+ * (or another local process) cannot write into `uploads`. `uploads` maps the `name` of every POST
+ * to the sink to its bytes.
+ */
 export function startPageServer() {
   const uploads = new Map();
+  const token = randomBytes(16).toString("hex");
+  const sinkPath = `/sink/${token}`;
   const server = createServer(async (req, res) => {
     try {
       const url = new URL(req.url, "http://127.0.0.1");
-      if (req.method === "POST" && url.pathname === "/sink") {
+      if (req.method === "POST" && url.pathname === sinkPath) {
         const chunks = [];
-        for await (const c of req) chunks.push(c);
+        let size = 0;
+        for await (const c of req) {
+          size += c.length;
+          if (size > MAX_SINK_BYTES) {
+            res.writeHead(413, { connection: "close" }).end();
+            req.destroy();
+            return;
+          }
+          chunks.push(c);
+        }
         uploads.set(url.searchParams.get("name") ?? "", Buffer.concat(chunks));
         res.writeHead(204).end();
         return;
@@ -50,7 +70,7 @@ export function startPageServer() {
     server.once("error", reject);
     server.listen(0, "127.0.0.1", () => {
       resolveStart({
-        url: `http://127.0.0.1:${server.address().port}/`,
+        url: `http://127.0.0.1:${server.address().port}/?sink=${token}`,
         uploads,
         close: () => new Promise((r) => server.close(() => r())),
       });

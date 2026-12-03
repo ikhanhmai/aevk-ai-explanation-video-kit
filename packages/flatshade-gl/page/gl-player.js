@@ -5,7 +5,7 @@
 //   glPlayer.readPixels()                                 RGBA bytes of the last frame, top row first
 //   await glPlayer.hashFrames([{ t, index }, ...])        SHA-256 of each frame's RGBA bytes, drawn in the given order
 //   glPlayer.idPass(t, frameIndex)                        entity number per pixel (base64 of Uint16, little endian)
-//   await glPlayer.postPng(name)                          the last frame as PNG, POSTed to /sink?name=...
+//   await glPlayer.postPng(name)                          the last frame as PNG, POSTed to the page server's sink
 //
 // There are no clocks, random numbers or animation frames in the draw path. `benchmark` reads a
 // clock only around a loop of draws, outside them.
@@ -130,7 +130,8 @@ async function postPng(name) {
   const oc = new OffscreenCanvas(width, height);
   oc.getContext("2d").putImageData(new ImageData(new Uint8ClampedArray(rgba.buffer, rgba.byteOffset, rgba.length), width, height), 0, 0);
   const blob = await oc.convertToBlob({ type: "image/png" });
-  const res = await fetch(`/sink?name=${encodeURIComponent(name)}`, { method: "POST", body: blob });
+  const sinkToken = new URLSearchParams(location.search).get("sink");
+  const res = await fetch(`/sink/${sinkToken}?name=${encodeURIComponent(name)}`, { method: "POST", body: blob });
   if (!res.ok) throw new Error(`sink answered ${res.status}`);
   return blob.size;
 }

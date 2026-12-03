@@ -3,12 +3,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildReport, percentile } from "../src/run-report.js";
 import { sampleFrames, shuffled } from "../src/cli-verify-order.js";
 import { reap } from "../src/cli-reap.js";
-import { reapStale } from "../src/process-group-cleanup.js";
+import { startPageServer, MAX_SINK_BYTES } from "../src/page-server.js";
+import { ourProfileOf, reapStale } from "../src/process-group-cleanup.js";
 
 const sink = () => ({ text: "", write(s) { this.text += s; } });
 const alive = (pid) => {
@@ -90,4 +92,51 @@ test("the reap command reports what it would do and refuses an unknown argument"
   const bad = sink();
   assert.equal(await reap(["reap", "--now"], sink(), bad), 64);
   assert.match(bad.text, /unknown argument --now/);
+});
+
+test("a profile directory counts as ours only inside the temp directory, spaces in the path included", async () => {
+  const gone = spawn(process.execPath, ["-e", ""], { stdio: "ignore" });
+  await new Promise((r) => gone.on("close", r));
+  const name = `flatshade-gl-${gone.pid}-abc123`;
+  assert.equal(ourProfileOf(`chrome --user-data-dir=${join(tmpdir(), name)} --headless`), join(tmpdir(), name));
+  assert.equal(ourProfileOf(`chrome --user-data-dir=/home/someone/${name} --headless`), null);
+  assert.equal(ourProfileOf(`chrome --user-data-dir=${join(tmpdir(), "sub", name)}`), null);
+  const outside = standIn(join("/", "private-not-temp", name));
+  const savedTmp = process.env.TMPDIR;
+  const spaced = mkdtempSync(join(tmpdir(), "with space "));
+  const inSpaced = standIn(join(spaced, name));
+  try {
+    await new Promise((r) => setTimeout(r, 400));
+    process.env.TMPDIR = spaced;
+    mkdirSync(join(spaced, name));
+    assert.equal(ourProfileOf(`chrome --user-data-dir=${join(spaced, name)} --headless`), join(spaced, name));
+    const dry = await reapStale({ dryRun: true });
+    const found = dry.killed.map((k) => k.pid);
+    assert.ok(found.includes(inSpaced.pid), "a profile under a temp directory with spaces is found");
+    assert.ok(!found.includes(outside.pid), "a profile outside the temp directory is left alone");
+  } finally {
+    if (savedTmp === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = savedTmp;
+    for (const c of [outside, inSpaced]) if (alive(c.pid)) process.kill(c.pid, "SIGKILL");
+    rmSync(spaced, { recursive: true, force: true });
+  }
+});
+
+test("the sink takes a POST only at this run's token and refuses an oversized body", async () => {
+  const server = await startPageServer();
+  try {
+    const token = new URL(server.url).searchParams.get("sink");
+    assert.match(token, /^[0-9a-f]{32}$/);
+    const origin = new URL(server.url).origin;
+    const post = (path, body) => fetch(origin + path, { method: "POST", body }).then((r) => r.status);
+    assert.equal(await post("/sink?name=frame-0", "x"), 405, "the old tokenless path is gone");
+    assert.equal(await post("/sink/wrong?name=frame-0", "x"), 405);
+    assert.equal(await post(`/sink/${token}?name=frame-0`, "abc"), 204);
+    assert.equal(server.uploads.get("frame-0").toString(), "abc");
+    const big = await post(`/sink/${token}?name=frame-1`, new Uint8Array(MAX_SINK_BYTES + 1)).catch(() => 413);
+    assert.equal(big, 413);
+    assert.ok(!server.uploads.has("frame-1"));
+  } finally {
+    await server.close();
+  }
 });

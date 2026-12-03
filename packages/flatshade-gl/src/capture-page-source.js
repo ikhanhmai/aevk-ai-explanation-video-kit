@@ -8,19 +8,20 @@
 export const CAPTURE_PAGE_SOURCE = `(() => {
   const workerSource = [
     'onmessage = async (e) => {',
-    '  const { bmp, frame, origin } = e.data;',
+    '  const { bmp, frame, sink } = e.data;',
     '  try {',
     '    const oc = new OffscreenCanvas(bmp.width, bmp.height);',
     '    oc.getContext("2d").drawImage(bmp, 0, 0);',
     '    bmp.close();',
     '    const blob = await oc.convertToBlob({ type: "image/png" });',
-    '    const r = await fetch(origin + "/sink?name=frame-" + frame, { method: "POST", body: blob });',
+    '    const r = await fetch(sink + "?name=frame-" + frame, { method: "POST", body: blob });',
     '    if (!r.ok) throw new Error("sink answered " + r.status);',
     '    postMessage({ frame });',
     '  } catch (err) { postMessage({ frame, error: String(err && err.message || err) }); }',
     '};',
   ].join('\\n');
   let workers = [];
+  const sink = location.origin + '/sink/' + new URLSearchParams(location.search).get('sink');
   let lost = false;
 
   function watchContext() {
@@ -83,7 +84,7 @@ export const CAPTURE_PAGE_SOURCE = `(() => {
       const slot = workers[k % workers.length];
       const p = new Promise((resolve, reject) => {
         slot.waiting.set(index, (error) => (error ? reject(new Error(error)) : resolve()));
-        slot.w.postMessage({ bmp, frame: index, origin: location.origin }, [bmp]);
+        slot.w.postMessage({ bmp, frame: index, sink }, [bmp]);
       }).finally(() => inflight.delete(p));
       inflight.add(p);
       if (inflight.size >= depth) await Promise.race(inflight);
