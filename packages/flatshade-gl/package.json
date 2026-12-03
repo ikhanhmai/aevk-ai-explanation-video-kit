@@ -12,7 +12,7 @@
     "build-wasm": "bash scripts/build-wasm.sh",
     "install-chrome": "node scripts/install-chrome.js",
     "licences": "node scripts/check-licences.js",
-    "test": "node scripts/ensure-wasm.js && node --test --test-concurrency=1 test/",
+    "test": "node scripts/ensure-wasm.js && node --test --test-concurrency=1 \"test/*.test.mjs\"",
     "test:no-gpu": "node --test test/look-schema-validate.test.mjs test/png-codec.test.mjs"
   },
   "dependencies": {
