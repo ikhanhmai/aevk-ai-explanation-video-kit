@@ -7,13 +7,14 @@ import { scenes, looks, readLook, withSession, glIds } from "./support/session-h
 import { cpuFrame } from "./support/flatshade-cli.mjs";
 import { idAgreement, overlayEntityValues } from "./support/agreement.mjs";
 import { decodePng } from "../src/png-codec.js";
+import { DEFAULT_EXPECT_GPU } from "../src/capture-session.js";
 import { scene400 } from "./support/scene-400-objects.mjs";
 
 const AGREEMENT_MIN_PERCENT = 99.5;
 
 test("the browser reports a hardware Metal renderer", async () => {
   await withSession({ scene: scenes.gradients, look: looks.empty }, async (s) => {
-    const pattern = new RegExp(process.env.FLATSHADE_GL_RENDERER_PATTERN || "Metal.*Apple M3 Ultra", "i");
+    const pattern = new RegExp(process.env.FLATSHADE_GL_RENDERER_PATTERN || DEFAULT_EXPECT_GPU, "i");
     console.log(`# renderer: ${s.info.renderer}; three ${s.info.three}`);
     assert.match(s.info.renderer, pattern);
   });
