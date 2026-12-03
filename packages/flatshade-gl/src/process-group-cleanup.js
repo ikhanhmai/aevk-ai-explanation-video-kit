@@ -7,9 +7,9 @@
 // SIGINT, SIGTERM and SIGHUP, and on an uncaught error. `reapStale` finds browsers whose driver is
 // gone, for the case where this process itself was killed with SIGKILL.
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, join, sep } from "node:path";
 
 /** Grace period between SIGTERM and SIGKILL, in milliseconds. */
 export const KILL_GRACE_MS = 3000;
@@ -128,10 +128,35 @@ function listProcesses() {
   });
 }
 
-/** The profile directory a command line names with --user-data-dir, when it is one of ours. */
-function ourProfileOf(command) {
-  const m = /--user-data-dir=(\S*?flatshade-gl-\d+-[A-Za-z0-9]{6})(?:\s|$)/.exec(command);
-  return m && PROFILE_PATTERN.test(basename(m[1])) ? m[1] : null;
+/** The temp directory as the OS names it and as it resolves, each with a trailing separator. */
+function tempPrefixes() {
+  const dirs = new Set([tmpdir()]);
+  try {
+    dirs.add(realpathSync(tmpdir()));
+  } catch {
+    // an unreadable temp dir has no second spelling
+  }
+  return [...dirs].map((d) => (d.endsWith(sep) ? d : d + sep));
+}
+
+/**
+ * The profile directory a command line names with --user-data-dir, when it is one of ours: a
+ * `flatshade-gl-<pid>-<random>` directly inside the temp directory. The path may contain spaces,
+ * so it is read up to the end of the profile name instead of up to the next space.
+ */
+export function ourProfileOf(command) {
+  const flag = "--user-data-dir=";
+  let from = command.indexOf(flag);
+  while (from !== -1) {
+    const value = command.slice(from + flag.length);
+    for (const prefix of tempPrefixes()) {
+      if (!value.startsWith(prefix)) continue;
+      const m = /^flatshade-gl-\d+-[A-Za-z0-9]{6}(?=\s|$)/.exec(value.slice(prefix.length));
+      if (m) return prefix + m[0];
+    }
+    from = command.indexOf(flag, from + flag.length);
+  }
+  return null;
 }
 
 /**
@@ -182,7 +207,13 @@ export async function reapStale({ dryRun = false, graceMs = KILL_GRACE_MS } = {}
     const m = PROFILE_PATTERN.exec(base);
     if (!m || driverAlive(Number(m[1])) || (dryRun && running.has(join(tmpdir(), base)))) continue;
     leftovers.push(join(tmpdir(), name));
-    if (!dryRun) rmSync(join(tmpdir(), name), { recursive: true, force: true });
+    if (!dryRun) {
+      try {
+        rmSync(join(tmpdir(), name), { recursive: true, force: true });
+      } catch {
+        // another user's leftover, or a directory in use: leave it and go on with the rest
+      }
+    }
   }
   return { killed, leftovers };
 }
