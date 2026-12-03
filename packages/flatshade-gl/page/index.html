@@ -1,0 +1,19 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>flatshade-gl player</title>
+<style>html,body{margin:0;background:#000}canvas{display:block}</style>
+<script type="importmap">{ "imports": { "three": "/three/build/three.module.js" } }</script>
+</head>
+<body>
+<script type="module">
+  // Loads the player; the Node side then calls window.glPlayer.init(...).
+  try {
+    await import("/gl-player.js");
+  } catch (e) {
+    window.glPlayerError = String((e && e.stack) || e);
+  }
+</script>
+</body>
+</html>

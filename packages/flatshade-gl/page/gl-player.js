@@ -1,0 +1,171 @@
+// The page's interface for the Node side: load a scene and a look, then ask for frames.
+//
+//   await glPlayer.init({ sceneText, lookJson, size })   scene diagnostics or look problems come back as data
+//   glPlayer.seek(t, frameIndex)                          draws the frame to the canvas; a pure function of its arguments
+//   glPlayer.readPixels()                                 RGBA bytes of the last frame, top row first
+//   await glPlayer.hashFrames([{ t, index }, ...])        SHA-256 of each frame's RGBA bytes, drawn in the given order
+//   glPlayer.idPass(t, frameIndex)                        entity number per pixel (base64 of Uint16, little endian)
+//   await glPlayer.postPng(name)                          the last frame as PNG, POSTed to /sink?name=...
+//
+// There are no clocks, random numbers or animation frames in the draw path. `benchmark` reads a
+// clock only around a loop of draws, outside them.
+import * as THREE from "three";
+import wasmInit, { load } from "/wasm/flatshade_wasm.js";
+import { validateLook, LookError } from "/src/look-schema-validate.js";
+import { loadShaders, buildPassGraph } from "./pass-graph-builder.js";
+
+THREE.ColorManagement.enabled = false;
+
+const state = { handle: null, renderer: null, graph: null, width: 0, height: 0, fps: 30, pixels: null, look: null, info: null };
+
+const toHex = (buf) => Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, "0")).join("");
+
+function rendererString(gl) {
+  const dbg = gl.getExtension("WEBGL_debug_renderer_info");
+  return dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
+}
+
+async function init({ sceneText, lookJson, size }) {
+  dispose();
+  let look;
+  try {
+    look = validateLook(lookJson);
+  } catch (e) {
+    if (e instanceof LookError) return { ok: false, kind: "look", problems: e.problems };
+    throw e;
+  }
+  await wasmInit();
+  let handle;
+  try {
+    handle = load(sceneText);
+  } catch (e) {
+    try {
+      return { ok: false, kind: "scene", diagnostics: JSON.parse(String(e.message ?? e)) };
+    } catch {
+      throw e;
+    }
+  }
+  const width = size ? size[0] : handle.width();
+  const height = size ? size[1] : handle.height();
+
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  document.body.appendChild(canvas);
+  const renderer = new THREE.WebGLRenderer({
+    canvas, antialias: false, alpha: false, preserveDrawingBuffer: true, powerPreference: "high-performance",
+  });
+  renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
+  renderer.setPixelRatio(1);
+  renderer.setSize(width, height, false);
+  renderer.autoClear = false;
+  const gl = renderer.getContext();
+  if (!(gl instanceof WebGL2RenderingContext)) throw new Error("WebGL2 is not available");
+  if (!gl.getExtension("EXT_color_buffer_float")) throw new Error("EXT_color_buffer_float is not available");
+
+  // Whether an object is soft does not change over time, so the soft-edge resources are decided now.
+  handle.geometry(0, width, height);
+  const hasSoft = JSON.parse(handle.tables_json()).entities.some((e) => e.soft > 0);
+  const shaders = await loadShaders();
+  const graph = buildPassGraph({ renderer, look, shaders, width, height, hasSoft });
+
+  Object.assign(state, {
+    handle, renderer, graph, width, height, fps: handle.fps(), look,
+    pixels: new Uint8Array(width * height * 4),
+  });
+  // One frame at load builds every program; frames after it only change buffers and uniforms.
+  seek(0, 0);
+  state.info = {
+    renderer: rendererString(gl),
+    three: THREE.REVISION,
+    width, height, fps: handle.fps(), duration: handle.duration(), frames: handle.frame_count(),
+    ssaa: look.ssaa, passes: graph.passes,
+    objects: JSON.parse(handle.object_ids_json()),
+  };
+  return { ok: true, info: state.info };
+}
+
+function seek(t, frameIndex) {
+  const fr = state.graph.render(state.handle, t, frameIndex ?? Math.round(t * state.fps));
+  return { triangles: fr.triangles };
+}
+
+/** Reads the canvas into the reused buffer, flipping to top-row-first. */
+function readPixels() {
+  const { renderer, width, height, pixels } = state;
+  const gl = renderer.getContext();
+  const raw = new Uint8Array(width * height * 4);
+  renderer.setRenderTarget(null);
+  gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, raw);
+  const stride = width * 4;
+  for (let y = 0; y < height; y++) pixels.set(raw.subarray((height - 1 - y) * stride, (height - y) * stride), y * stride);
+  return pixels;
+}
+
+async function sha() {
+  return toHex(await crypto.subtle.digest("SHA-256", readPixels()));
+}
+
+async function hashFrames(list) {
+  const out = [];
+  for (const { t, index } of list) {
+    seek(t, index);
+    out.push(await sha());
+  }
+  return out;
+}
+
+function idPass(t, frameIndex) {
+  seek(t, frameIndex);
+  const ids = state.graph.readEntityIds();
+  const bytes = new Uint8Array(ids.buffer, ids.byteOffset, ids.byteLength);
+  let s = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+
+async function postPng(name) {
+  const { width, height } = state;
+  const rgba = readPixels();
+  const oc = new OffscreenCanvas(width, height);
+  oc.getContext("2d").putImageData(new ImageData(new Uint8ClampedArray(rgba.buffer, rgba.byteOffset, rgba.length), width, height), 0, 0);
+  const blob = await oc.convertToBlob({ type: "image/png" });
+  const res = await fetch(`/sink?name=${encodeURIComponent(name)}`, { method: "POST", body: blob });
+  if (!res.ok) throw new Error(`sink answered ${res.status}`);
+  return blob.size;
+}
+
+/** Mean milliseconds of a draw plus a GPU sync, over `count` frames starting at time `t`. */
+function benchmark(t, count) {
+  const gl = state.renderer.getContext();
+  const sync = new Uint8Array(4);
+  seek(t, 0);
+  gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, sync);
+  const start = performance.now();
+  for (let i = 0; i < count; i++) {
+    seek(t, i);
+    gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, sync);
+  }
+  return (performance.now() - start) / count;
+}
+
+function stats() {
+  const { renderer } = state;
+  return { programs: renderer.info.programs.length, textures: renderer.info.memory.textures, geometries: renderer.info.memory.geometries };
+}
+
+function dispose() {
+  if (state.graph) state.graph.dispose();
+  if (state.renderer) {
+    state.renderer.dispose();
+    state.renderer.domElement.remove();
+  }
+  if (state.handle) state.handle.free();
+  Object.assign(state, { handle: null, renderer: null, graph: null });
+}
+
+/** The frame facts of the last drawn frame (entities, paints, background). */
+const tables = () => state.graph.buffers.frame.tables;
+
+window.glPlayer = { init, tables, seek, readPixels, sha, hashFrames, idPass, postPng, benchmark, stats, dispose, info: () => state.info };
+window.glPlayerReady = true;

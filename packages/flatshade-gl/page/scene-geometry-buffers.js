@@ -1,0 +1,197 @@
+// The buffers and data textures that carry one frame of flatshade geometry to the GPU.
+//
+// Everything here is allocated once, at a fixed capacity, when the scene loads. A frame only
+// rewrites the contents: the interleaved vertex buffer is refilled from the geometry export, and the
+// face, entity and paint tables are refilled from the face words and the JSON tables. Nothing about
+// a program, texture size or buffer size depends on the time asked for.
+import * as THREE from "three";
+
+export const TEX_WIDTH = 1024; // must match TEX_WIDTH in common.glsl
+const FLOATS_PER_VERTEX = 7;   // x y z w u v face
+
+export const CAPACITY = {
+  triangles: 1 << 18,
+  faces: 1 << 16,
+  entities: 1 << 14,
+  paints: 1 << 10,
+};
+
+const FACE_TEXELS = 2;
+const ENTITY_TEXELS = 2;
+const PAINT_TEXELS = 8;
+const MAX_STOPS = 6;
+
+function dataTexture(texels, width, height) {
+  const tex = new THREE.DataTexture(new Float32Array(width * height * 4), width, height, THREE.RGBAFormat, THREE.FloatType);
+  tex.minFilter = THREE.NearestFilter;
+  tex.magFilter = THREE.NearestFilter;
+  tex.generateMipmaps = false;
+  tex.flipY = false;
+  tex.colorSpace = THREE.NoColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+const hexToRgb = (hex) => [
+  parseInt(hex.slice(1, 3), 16) / 255,
+  parseInt(hex.slice(3, 5), 16) / 255,
+  parseInt(hex.slice(5, 7), 16) / 255,
+];
+
+function tooMany(what, count, capacity) {
+  return new Error(`the frame has ${count} ${what}; the player holds at most ${capacity}`);
+}
+
+/**
+ * Owns the vertex buffer and the three data textures. `look` is the validated look: it decides
+ * how an object's outline colour and width are resolved into the entity table.
+ */
+export class SceneGeometryBuffers {
+  constructor(look) {
+    this.look = look;
+    const verts = CAPACITY.triangles * 3;
+    this.vertexData = new Float32Array(verts * FLOATS_PER_VERTEX);
+    this.interleaved = new THREE.InterleavedBuffer(this.vertexData, FLOATS_PER_VERTEX);
+    this.interleaved.setUsage(THREE.DynamicDrawUsage);
+    const position = new THREE.InterleavedBufferAttribute(this.interleaved, 4, 0);
+    const uv = new THREE.InterleavedBufferAttribute(this.interleaved, 2, 4);
+    const face = new THREE.InterleavedBufferAttribute(this.interleaved, 1, 6);
+    // One geometry per draw list (opaque, then overlay), sharing one GPU buffer.
+    this.opaque = new THREE.BufferGeometry();
+    this.overlay = new THREE.BufferGeometry();
+    for (const g of [this.opaque, this.overlay]) {
+      g.setAttribute("aPos", position);
+      g.setAttribute("aUv", uv);
+      g.setAttribute("aFace", face);
+    }
+    this.faceTex = dataTexture(FACE_TEXELS, TEX_WIDTH, Math.ceil((CAPACITY.faces * FACE_TEXELS) / TEX_WIDTH));
+    this.entityTex = dataTexture(ENTITY_TEXELS, TEX_WIDTH, Math.ceil((CAPACITY.entities * ENTITY_TEXELS) / TEX_WIDTH));
+    this.paintTex = dataTexture(PAINT_TEXELS, PAINT_TEXELS, CAPACITY.paints);
+    /** Face words of the last frame, for reading ids back. */
+    this.lastFaceWords = new Uint32Array(0);
+    /** Facts of the last frame: tables, counts, the widest outline and softest object. */
+    this.frame = null;
+  }
+
+  /**
+   * Computes the geometry of the frame at `t` with the wasm handle and refills every buffer.
+   * Returns the facts the pass graph needs.
+   */
+  update(handle, t, width, height) {
+    const triangles = handle.geometry(t, width, height);
+    if (triangles > CAPACITY.triangles) throw tooMany("triangles", triangles, CAPACITY.triangles);
+    const vertices = handle.vertices();
+    const triFaces = handle.triangle_faces();
+    const faceWords = handle.face_words();
+    const tables = JSON.parse(handle.tables_json());
+    this.lastFaceWords = faceWords;
+    const faceCount = faceWords.length / 5;
+    if (faceCount > CAPACITY.faces) throw tooMany("faces", faceCount, CAPACITY.faces);
+    if (tables.entities.length > CAPACITY.entities) throw tooMany("objects", tables.entities.length, CAPACITY.entities);
+    if (tables.paints.length > CAPACITY.paints) throw tooMany("gradients", tables.paints.length, CAPACITY.paints);
+
+    // Vertices: the export's six floats plus the face of the triangle, fully rewritten.
+    const out = this.vertexData;
+    for (let i = 0; i < triangles; i++) {
+      for (let k = 0; k < 3; k++) {
+        const src = (i * 3 + k) * 6;
+        const dst = (i * 3 + k) * FLOATS_PER_VERTEX;
+        out[dst] = vertices[src];
+        out[dst + 1] = vertices[src + 1];
+        out[dst + 2] = vertices[src + 2];
+        out[dst + 3] = vertices[src + 3];
+        out[dst + 4] = vertices[src + 4];
+        out[dst + 5] = vertices[src + 5];
+        out[dst + 6] = triFaces[i];
+      }
+    }
+    this.interleaved.clearUpdateRanges();
+    this.interleaved.addUpdateRange(0, triangles * 3 * FLOATS_PER_VERTEX);
+    this.interleaved.needsUpdate = true;
+
+    // Opaque triangles come first, then the overlay triangles in file order.
+    let overlayStart = triangles;
+    for (let i = 0; i < triangles; i++) {
+      if (faceWords[triFaces[i] * 5 + 3] & 1) {
+        overlayStart = i;
+        break;
+      }
+    }
+    this.opaque.setDrawRange(0, overlayStart * 3);
+    this.overlay.setDrawRange(overlayStart * 3, (triangles - overlayStart) * 3);
+
+    const faces = this.faceTex.image.data;
+    for (let f = 0; f < faceCount; f++) {
+      const w = f * 5;
+      const rgb = faceWords[w + 1];
+      const o = f * FACE_TEXELS * 4;
+      faces[o] = ((rgb >> 16) & 255) / 255;
+      faces[o + 1] = ((rgb >> 8) & 255) / 255;
+      faces[o + 2] = (rgb & 255) / 255;
+      faces[o + 3] = faceWords[w + 2] / 256;
+      faces[o + 4] = faceWords[w];
+      faces[o + 5] = faceWords[w + 3] & 1;
+      faces[o + 6] = faceWords[w + 4];
+      faces[o + 7] = 0;
+    }
+    this.faceTex.needsUpdate = true;
+
+    const sceneOutline = { colour: tables.outline.color, px: tables.outline.px };
+    const lookOutline = this.look.outline;
+    const baseOutline = {
+      colour: lookOutline?.colour ?? sceneOutline.colour,
+      px: lookOutline?.px ?? sceneOutline.px,
+    };
+    const scale = lookOutline?.scale ?? 1;
+    let maxOutlinePx = 0;
+    let maxSoftPx = 0;
+    const entities = this.entityTex.image.data;
+    tables.entities.forEach((e, i) => {
+      const o = i * ENTITY_TEXELS * 4;
+      const outlined = lookOutline !== null && e.outline && e.kind !== "captions" && e.kind !== "label";
+      const style = e.outlineStyle ?? baseOutline;
+      const px = style.px * scale;
+      const [r, g, b] = hexToRgb(style.colour ?? style.color);
+      entities[o] = e.emit;
+      entities[o + 1] = e.soft;
+      entities[o + 2] = outlined ? 1 : 0;
+      entities[o + 3] = 0;
+      entities[o + 4] = r;
+      entities[o + 5] = g;
+      entities[o + 6] = b;
+      entities[o + 7] = px;
+      if (outlined) maxOutlinePx = Math.max(maxOutlinePx, px);
+      maxSoftPx = Math.max(maxSoftPx, e.soft);
+    });
+    this.entityTex.needsUpdate = true;
+
+    const paints = this.paintTex.image.data;
+    tables.paints.forEach((p, i) => {
+      const o = i * PAINT_TEXELS * 4;
+      if (p.stops.length > MAX_STOPS) throw new Error(`a gradient has ${p.stops.length} stops; at most ${MAX_STOPS}`);
+      paints.fill(0, o, o + PAINT_TEXELS * 4);
+      paints[o] = p.kind === "radial" ? 1 : 0;
+      paints[o + 1] = p.stops.length;
+      if (p.kind === "radial") {
+        paints.set([p.center[0], p.center[1], p.radius, 0], o + 4);
+      } else {
+        paints.set([p.from[0], p.from[1], p.to[0], p.to[1]], o + 4);
+      }
+      p.stops.forEach(([offset, colour], s) => {
+        paints.set([offset, ...hexToRgb(colour)], o + (2 + s) * 4);
+      });
+    });
+    this.paintTex.needsUpdate = true;
+
+    this.frame = { tables, triangles, overlayStart, maxOutlinePx, maxSoftPx, width: tables.width, height: tables.height };
+    return this.frame;
+  }
+
+  dispose() {
+    this.opaque.dispose();
+    this.overlay.dispose();
+    this.faceTex.dispose();
+    this.entityTex.dispose();
+    this.paintTex.dispose();
+  }
+}
