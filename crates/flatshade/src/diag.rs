@@ -73,7 +73,7 @@ pub const UNKNOWN_KEY: &str = "FS0003";
 pub const MISSING_KEY: &str = "FS0004";
 /// A value has the wrong JSON type or shape.
 pub const WRONG_TYPE: &str = "FS0005";
-/// `format` is not `"flatshade/0.0"`.
+/// `format` is neither `"flatshade/0.0"` nor `"flatshade/0.1"`.
 pub const FORMAT: &str = "FS0101";
 /// A colour is not `#rgb`, `#rrggbb` or `#rrggbbaa`.
 pub const COLOUR: &str = "FS0102";
@@ -93,7 +93,7 @@ pub const PROFILE_SIZE: &str = "FS0108";
 pub const PROFILE_CROSSES: &str = "FS0109";
 /// The camera cannot produce a picture (position equals target, or `far` is not beyond `near`).
 pub const CAMERA: &str = "FS0110";
-/// A colour carries transparency where only opaque colours are supported.
+/// A colour carries transparency where only opaque colours are supported (also a gradient stop).
 pub const ALPHA: &str = "FS0111";
 /// An arrow, cylinder or prism has no extent (zero length, both radii zero, front equal to back).
 pub const DEGENERATE: &str = "FS0112";
@@ -130,7 +130,10 @@ pub const CODES: &[(&str, &str)] = &[
     (UNKNOWN_KEY, "a key the format does not define"),
     (MISSING_KEY, "a required key is missing"),
     (WRONG_TYPE, "a value has the wrong JSON type or shape"),
-    (FORMAT, "`format` is not \"flatshade/0.0\""),
+    (
+        FORMAT,
+        "`format` is neither \"flatshade/0.0\" nor \"flatshade/0.1\"",
+    ),
     (COLOUR, "a colour is not #rgb, #rrggbb or #rrggbbaa"),
     (RANGE, "a number is outside its allowed range"),
     (

@@ -73,7 +73,7 @@ pub use diag::Diagnostic;
 #[cfg(feature = "bundled-fonts")]
 pub use fonts::BUNDLED_FONT_LICENCE;
 pub use fonts::{FontError, FontSet};
-pub use load::{FORMAT, MAX_FACES, MAX_FRAME_SIDE};
+pub use load::{FORMAT, FORMAT_0_1, MAX_FACES, MAX_FRAME_SIDE};
 pub use render::{render_frame, Antialiasing, Entity, EntityKind, Frame, RenderOptions, Renderer};
 pub use scene::Scene;
 pub use sequence::{render_in_order, render_threads, FrameRate};

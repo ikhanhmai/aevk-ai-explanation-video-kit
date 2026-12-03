@@ -40,6 +40,65 @@ pub(crate) struct Camera {
     pub tracks: Vec<Track>,
 }
 
+/// The geometry of a gradient, in the object's own plane (world x and y).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum PaintShape {
+    Linear { from: [f64; 2], to: [f64; 2] },
+    Radial { center: [f64; 2], radius: f64 },
+}
+
+/// A gradient fill: a shape and 2 to 6 opaque colour stops with offsets from 0 to 1.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Paint {
+    pub shape: PaintShape,
+    pub stops: Vec<(f64, Rgb)>,
+}
+
+impl Paint {
+    /// The colour a renderer without gradients uses: the average of the ramp over offsets 0 to 1
+    /// (the first stop's colour before it, the last stop's colour after it). Only additions and
+    /// multiplications, so it has the same bits on every target.
+    pub fn mean(&self) -> Rgb {
+        let first = self.stops[0];
+        let last = self.stops[self.stops.len() - 1];
+        let mut sum = [0.0; 3];
+        let mut add = |w: f64, c: [f64; 3]| {
+            for k in 0..3 {
+                sum[k] += w * c[k];
+            }
+        };
+        add(first.0, first.1);
+        add(1.0 - last.0, last.1);
+        for pair in self.stops.windows(2) {
+            let w = (pair[1].0 - pair[0].0) / 2.0;
+            add(w, pair[0].1);
+            add(w, pair[1].1);
+        }
+        sum
+    }
+}
+
+/// An outline written on one object: its own colour and width.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct OutlineStyle {
+    pub color: Rgb,
+    pub px: f64,
+}
+
+/// The look keys of format 0.1 that a renderer without a GPU path does not draw (it only keeps
+/// them, so that the geometry export can hand them on).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Look {
+    /// A gradient on the object's `fill`. The plain `fill` colour then holds its mean.
+    pub paint: Option<Paint>,
+    /// 0 to 1: how much the object feeds a bloom or glow pass.
+    pub emit: f64,
+    /// Edge feather in pixels at the scene's own size.
+    pub soft: f64,
+    /// The object's own outline, when it gives one.
+    pub outline: Option<OutlineStyle>,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum ZSpec {
     /// A flat polygon in the plane z.
@@ -57,6 +116,7 @@ pub(crate) struct Prism {
     pub layer: i32,
     pub outline: bool,
     pub opacity: f64,
+    pub look: Look,
 }
 
 #[derive(Clone, Debug)]
@@ -68,6 +128,7 @@ pub(crate) struct Cyl {
     pub segments: u32,
     pub fill: Rgb,
     pub outline: bool,
+    pub look: Look,
 }
 
 #[derive(Clone, Debug)]
@@ -83,6 +144,7 @@ pub(crate) struct Arrow {
     pub layer: i32,
     pub outline: bool,
     pub opacity: f64,
+    pub look: Look,
 }
 
 #[derive(Clone)]
@@ -220,6 +282,54 @@ pub(crate) enum Val {
     V2([f64; 2]),
     V3([f64; 3]),
     Profile(Vec<[f64; 2]>),
+    /// A gradient fill; loading only lets two paints of one shape and stop count meet in a tween.
+    Paint(Paint),
+}
+
+fn lerp_paint(a: &Paint, b: &Paint, k: f64) -> Option<Paint> {
+    let mix = |x: f64, y: f64| x + (y - x) * k;
+    let mix2 = |x: [f64; 2], y: [f64; 2]| [mix(x[0], y[0]), mix(x[1], y[1])];
+    let shape = match (a.shape, b.shape) {
+        (PaintShape::Linear { from: f0, to: t0 }, PaintShape::Linear { from: f1, to: t1 }) => {
+            PaintShape::Linear {
+                from: mix2(f0, f1),
+                to: mix2(t0, t1),
+            }
+        }
+        (
+            PaintShape::Radial {
+                center: c0,
+                radius: r0,
+            },
+            PaintShape::Radial {
+                center: c1,
+                radius: r1,
+            },
+        ) => PaintShape::Radial {
+            center: mix2(c0, c1),
+            radius: mix(r0, r1),
+        },
+        _ => return None,
+    };
+    if a.stops.len() != b.stops.len() {
+        return None;
+    }
+    let stops = a
+        .stops
+        .iter()
+        .zip(&b.stops)
+        .map(|(p, q)| {
+            (
+                mix(p.0, q.0),
+                [
+                    mix(p.1[0], q.1[0]),
+                    mix(p.1[1], q.1[1]),
+                    mix(p.1[2], q.1[2]),
+                ],
+            )
+        })
+        .collect();
+    Some(Paint { shape, stops })
 }
 
 pub(crate) fn lerp(a: &Val, b: &Val, k: f64) -> Val {
@@ -234,6 +344,9 @@ pub(crate) fn lerp(a: &Val, b: &Val, k: f64) -> Val {
                 .map(|(p, q)| [mix(p[0], q[0]), mix(p[1], q[1])])
                 .collect(),
         ),
+        (Val::Paint(x), Val::Paint(y)) if lerp_paint(x, y, 0.0).is_some() => {
+            lerp_paint(x, y, k).map_or_else(|| a.clone(), Val::Paint)
+        }
         // Loading guarantees matching kinds and vertex counts; stay total anyway.
         _ => {
             if k < 1.0 {
@@ -429,6 +542,10 @@ fn set_prop(shape: &mut Shape, prop: Prop, v: Val) {
         (Shape::Prism(p), Prop::Profile, Val::Profile(x)) => p.profile = x,
         (Shape::Prism(p), Prop::Opacity, Val::Num(x)) => p.opacity = x,
         (Shape::Prism(p), Prop::Fill, Val::V3(x)) => p.fill = x,
+        (Shape::Prism(p), Prop::Fill, Val::Paint(x)) => {
+            p.fill = x.mean();
+            p.look.paint = Some(x);
+        }
         (Shape::Cyl(c), Prop::Base, Val::V3(x)) => c.base = x,
         (Shape::Cyl(c), Prop::Height, Val::Num(x)) => c.height = x,
         (Shape::Cyl(c), Prop::RadiusTop, Val::Num(x)) => c.r_top = x,
@@ -439,6 +556,10 @@ fn set_prop(shape: &mut Shape, prop: Prop, v: Val) {
         (Shape::Arrow(a), Prop::From, Val::V2(x)) => a.from = x,
         (Shape::Arrow(a), Prop::To, Val::V2(x)) => a.to = x,
         (Shape::Arrow(a), Prop::Fill, Val::V3(x)) => a.fill = x,
+        (Shape::Arrow(a), Prop::Fill, Val::Paint(x)) => {
+            a.fill = x.mean();
+            a.look.paint = Some(x);
+        }
         (Shape::Label(l), Prop::Scale, Val::Num(x)) => l.scale = x,
         (Shape::Label(l), Prop::Pos, Val::V2(x)) => l.pos = x,
         // Loading only builds tracks whose property and value kind fit the object.
@@ -451,7 +572,10 @@ pub(crate) fn base_prop(shape: &Shape, prop: Prop) -> Option<Val> {
     Some(match (shape, prop) {
         (Shape::Prism(p), Prop::Profile) => Val::Profile(p.profile.clone()),
         (Shape::Prism(p), Prop::Opacity) => Val::Num(p.opacity),
-        (Shape::Prism(p), Prop::Fill) => Val::V3(p.fill),
+        (Shape::Prism(p), Prop::Fill) => match &p.look.paint {
+            Some(paint) => Val::Paint(paint.clone()),
+            None => Val::V3(p.fill),
+        },
         (Shape::Cyl(c), Prop::Base) => Val::V3(c.base),
         (Shape::Cyl(c), Prop::Height) => Val::Num(c.height),
         (Shape::Cyl(c), Prop::RadiusTop) => Val::Num(c.r_top),
@@ -461,7 +585,10 @@ pub(crate) fn base_prop(shape: &Shape, prop: Prop) -> Option<Val> {
         (Shape::Arrow(a), Prop::Opacity) => Val::Num(a.opacity),
         (Shape::Arrow(a), Prop::From) => Val::V2(a.from),
         (Shape::Arrow(a), Prop::To) => Val::V2(a.to),
-        (Shape::Arrow(a), Prop::Fill) => Val::V3(a.fill),
+        (Shape::Arrow(a), Prop::Fill) => match &a.look.paint {
+            Some(paint) => Val::Paint(paint.clone()),
+            None => Val::V3(a.fill),
+        },
         (Shape::Label(l), Prop::Scale) => Val::Num(l.scale),
         (Shape::Label(l), Prop::Pos) => Val::V2(l.pos),
         _ => return None,

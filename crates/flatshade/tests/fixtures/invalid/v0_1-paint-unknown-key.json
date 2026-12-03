@@ -1,0 +1,379 @@
+{
+  "format": "flatshade/0.1",
+  "meta": {
+    "width": 96,
+    "height": 128,
+    "duration": 2.0,
+    "fps": 30
+  },
+  "style": {
+    "background": "#10142e",
+    "outline": {
+      "color": "#0b0d22",
+      "px": 1.5
+    }
+  },
+  "camera": {
+    "fov": 30,
+    "position": [
+      0,
+      3,
+      30
+    ],
+    "target": [
+      0,
+      3,
+      0
+    ],
+    "near": 1,
+    "far": 200
+  },
+  "objects": [
+    {
+      "id": "sky",
+      "type": "polygon",
+      "z": -10,
+      "outline": false,
+      "profile": [
+        [
+          -30,
+          -12
+        ],
+        [
+          30,
+          -12
+        ],
+        [
+          30,
+          22
+        ],
+        [
+          -30,
+          22
+        ]
+      ],
+      "fill": {
+        "linear": {
+          "from": [
+            0,
+            -12
+          ],
+          "to": [
+            0,
+            22
+          ]
+        },
+        "stops": [
+          [
+            0,
+            "#1d2b64"
+          ],
+          [
+            0.55,
+            "#7b4397"
+          ],
+          [
+            1,
+            "#f8b595"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "sun",
+      "type": "polygon",
+      "z": -6,
+      "layer": 1,
+      "outline": false,
+      "emit": 0.8,
+      "soft": 6,
+      "profile": [
+        [
+          -3,
+          0
+        ],
+        [
+          -2.1,
+          -2.1
+        ],
+        [
+          0,
+          -3
+        ],
+        [
+          2.1,
+          -2.1
+        ],
+        [
+          3,
+          0
+        ],
+        [
+          2.1,
+          2.1
+        ],
+        [
+          0,
+          3
+        ],
+        [
+          -2.1,
+          2.1
+        ]
+      ],
+      "fill": {
+        "radial": {
+          "center": [
+            0,
+            0
+          ],
+          "radius": 3
+        },
+        "stops": [
+          [
+            0,
+            "#fff3b0"
+          ],
+          [
+            0.6,
+            "#ffb347"
+          ],
+          [
+            1,
+            "#e4572e"
+          ]
+        ],
+        "angle": 3
+      }
+    },
+    {
+      "id": "ground",
+      "type": "prism",
+      "z": [
+        0,
+        -8
+      ],
+      "fill": "#2a3050",
+      "profile": [
+        [
+          -12,
+          -4
+        ],
+        [
+          12,
+          -4
+        ],
+        [
+          12,
+          0
+        ],
+        [
+          -12,
+          0
+        ]
+      ]
+    },
+    {
+      "id": "block",
+      "type": "prism",
+      "z": [
+        0,
+        -4
+      ],
+      "fill": "#c9ced6",
+      "sideFill": "#aab2bd",
+      "outline": {
+        "color": "#2b1d5a",
+        "px": 2.5
+      },
+      "profile": [
+        [
+          -4,
+          0
+        ],
+        [
+          0,
+          0
+        ],
+        [
+          0,
+          4
+        ],
+        [
+          -4,
+          4
+        ]
+      ]
+    },
+    {
+      "id": "push",
+      "type": "arrow",
+      "z": 0.2,
+      "from": [
+        3,
+        6
+      ],
+      "to": [
+        3,
+        1
+      ],
+      "emit": 0.4,
+      "width": 0.8,
+      "headWidth": 2.0,
+      "headLength": 1.6,
+      "fill": {
+        "linear": {
+          "from": [
+            3,
+            6
+          ],
+          "to": [
+            3,
+            1
+          ]
+        },
+        "stops": [
+          [
+            0,
+            "#ff5f6d"
+          ],
+          [
+            1,
+            "#ffc371"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "post",
+      "type": "cylinder",
+      "base": [
+        5,
+        0,
+        -2
+      ],
+      "radiusTop": 0.6,
+      "radiusBottom": 0.6,
+      "height": 4,
+      "fill": "#ffd166",
+      "emit": 0.5,
+      "soft": 2
+    },
+    {
+      "id": "term",
+      "type": "label",
+      "text": "Ab",
+      "pos": [
+        0.5,
+        0.15
+      ],
+      "font": {
+        "family": "Poppins",
+        "weight": 800,
+        "size": 14
+      },
+      "fill": "#ffffff",
+      "stroke": "#0b132b",
+      "strokePx": 1.5
+    }
+  ],
+  "timeline": [
+    {
+      "do": "grow-arrow",
+      "target": "push",
+      "at": 0.2,
+      "dur": 0.4
+    },
+    {
+      "do": "tween",
+      "target": "sky",
+      "prop": "fill",
+      "at": 0.4,
+      "dur": 1.0,
+      "ease": "linear",
+      "to": {
+        "linear": {
+          "from": [
+            0,
+            -12
+          ],
+          "to": [
+            0,
+            22
+          ]
+        },
+        "stops": [
+          [
+            0,
+            "#0f2027"
+          ],
+          [
+            0.5,
+            "#2c5364"
+          ],
+          [
+            1,
+            "#6dd5ed"
+          ]
+        ]
+      }
+    },
+    {
+      "do": "tween",
+      "target": "push",
+      "prop": "fill",
+      "at": 0.8,
+      "dur": 0.4,
+      "to": {
+        "linear": {
+          "from": [
+            3,
+            6
+          ],
+          "to": [
+            3,
+            1
+          ]
+        },
+        "stops": [
+          [
+            0,
+            "#00c6ff"
+          ],
+          [
+            1,
+            "#0072ff"
+          ]
+        ]
+      }
+    },
+    {
+      "do": "tween",
+      "target": "block",
+      "prop": "fill",
+      "to": "#2ec4b6",
+      "at": 0.5,
+      "dur": 0.5,
+      "ease": "linear"
+    },
+    {
+      "do": "pop-label",
+      "target": "term",
+      "at": 1.0,
+      "dur": 0.3
+    },
+    {
+      "do": "camera-move",
+      "to": {
+        "position": [
+          4,
+          4,
+          28
+        ]
+      },
+      "at": 1.0,
+      "dur": 0.8,
+      "ease": "inOutQuad"
+    }
+  ]
+}

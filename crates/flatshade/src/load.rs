@@ -11,8 +11,12 @@ use crate::scene::*;
 use serde_json::Value;
 use std::collections::BTreeMap;
 
-/// The value `format` must have.
+/// The base value of `format`: the format every release reads.
 pub const FORMAT: &str = "flatshade/0.0";
+/// The additive revision of the format: everything in 0.0, plus gradient fills, `emit`, `soft` and
+/// an outline written per object. A renderer without those draws them in the documented degraded
+/// way; the geometry export hands them on.
+pub const FORMAT_0_1: &str = "flatshade/0.1";
 /// Largest frame width or height, in pixels.
 pub const MAX_FRAME_SIDE: u32 = 4096;
 /// Largest number of faces in one scene (each prism side, cap, arrow and text block is one face).
@@ -81,14 +85,16 @@ struct Event {
 
 fn load(root: &Value, fonts: &FontSet, sink: &mut Sink) -> Option<Scene> {
     let mut top = Fields::open(root, "", sink)?;
+    let mut v01 = false;
     if let Some((v, p)) = top.req("format", sink) {
-        if v.as_str() != Some(FORMAT) {
+        v01 = v.as_str() == Some(FORMAT_0_1);
+        if !v01 && v.as_str() != Some(FORMAT) {
             sink.push_hint(
                 diag::FORMAT,
                 &p,
                 describe(v),
-                "the string \"flatshade/0.0\"",
-                "this version reads only flatshade/0.0 scenes".to_string(),
+                "the string \"flatshade/0.0\" or \"flatshade/0.1\"",
+                "this version reads flatshade/0.0 and flatshade/0.1 scenes".to_string(),
             );
         }
     }
@@ -106,7 +112,7 @@ fn load(root: &Value, fonts: &FontSet, sink: &mut Sink) -> Option<Scene> {
     if let Some((v, p)) = top.req("objects", sink) {
         if let Some(items) = json::array(v, &p, sink, "an array of objects") {
             for (i, o) in items.iter().enumerate() {
-                slots.push(load_object(o, &json::item(&p, i), fonts, sink));
+                slots.push(load_object(o, &json::item(&p, i), fonts, v01, sink));
             }
         }
     }
@@ -115,11 +121,12 @@ fn load(root: &Value, fonts: &FontSet, sink: &mut Sink) -> Option<Scene> {
     let duration = meta.as_ref().map(|m| m.duration);
     let fps = meta.as_ref().map(|m| m.fps);
     let mut events: Vec<Event> = Vec::new();
+    let env = EventEnv { duration, v01 };
     if let Some((v, p)) = top.opt("timeline") {
         if let Some(items) = json::array(v, &p, sink, "an array of events") {
             for (i, e) in items.iter().enumerate() {
                 let pointer = json::item(&p, i);
-                load_event(e, &pointer, &slots, &ids, duration, sink, &mut events);
+                load_event(e, &pointer, &slots, &ids, env, sink, &mut events);
             }
         }
     }
@@ -546,7 +553,7 @@ fn valid_id(s: &str) -> bool {
         && !RESERVED_IDS.contains(&s)
 }
 
-fn load_object(v: &Value, pointer: &str, fonts: &FontSet, sink: &mut Sink) -> Slot {
+fn load_object(v: &Value, pointer: &str, fonts: &FontSet, v01: bool, sink: &mut Sink) -> Slot {
     let mut slot = Slot {
         id: None,
         kind: None,
@@ -595,10 +602,10 @@ fn load_object(v: &Value, pointer: &str, fonts: &FontSet, sink: &mut Sink) -> Sl
     };
     slot.kind = Some(kind);
     slot.shape = match kind {
-        Kind::Prism => load_prism(&mut f, false, sink),
-        Kind::Polygon => load_prism(&mut f, true, sink),
-        Kind::Cylinder => load_cylinder(&mut f, sink),
-        Kind::Arrow => load_arrow(&mut f, sink),
+        Kind::Prism => load_prism(&mut f, false, v01, sink),
+        Kind::Polygon => load_prism(&mut f, true, v01, sink),
+        Kind::Cylinder => load_cylinder(&mut f, v01, sink),
+        Kind::Arrow => load_arrow(&mut f, v01, sink),
         Kind::Label => load_label(&mut f, fonts, sink),
     };
     f.close(sink);
@@ -609,7 +616,7 @@ fn layer(v: &Value, p: &str, sink: &mut Sink) -> Option<i32> {
     json::integer_in(v, p, sink, -16, 16, diag::RANGE).map(|x| x as i32)
 }
 
-fn load_prism(f: &mut Fields, flat: bool, sink: &mut Sink) -> Option<Shape> {
+fn load_prism(f: &mut Fields, flat: bool, v01: bool, sink: &mut Sink) -> Option<Shape> {
     let profile = f
         .req("profile", sink)
         .and_then(|(v, p)| load_profile(v, &p, sink));
@@ -634,7 +641,9 @@ fn load_prism(f: &mut Fields, flat: bool, sink: &mut Sink) -> Option<Shape> {
         }
         Some(ZSpec::Range(r))
     });
-    let fill = f.req("fill", sink).and_then(|(v, p)| opaque(v, &p, sink));
+    let fill = f
+        .req("fill", sink)
+        .and_then(|(v, p)| fill_or_paint(v, &p, v01, sink));
     let side_fill = if flat {
         Some(None)
     } else {
@@ -643,23 +652,27 @@ fn load_prism(f: &mut Fields, flat: bool, sink: &mut Sink) -> Option<Shape> {
         })
     };
     let lay = or_default(f.opt("layer"), 0, sink, layer);
-    let outline = or_default(f.opt("outline"), true, sink, json::boolean);
+    let outline = load_outline(f, v01, sink);
     let opacity = or_default(f.opt("opacity"), 1.0, sink, unit_interval);
+    let look = load_look(f, v01, sink);
+    let (fill, paint) = fill?;
+    let (outline, own_outline) = outline?;
     Some(Shape::Prism(Prism {
         profile: profile?,
         z: z?,
-        fill: fill?,
+        fill,
         side_fill: side_fill?,
         layer: lay?,
-        outline: outline?,
+        outline,
         opacity: opacity?,
+        look: look?.with(paint, own_outline),
     }))
 }
 
 const SIZE_RANGE: &str = "a size greater than 0 and at most 1000000";
 const RADIUS_RANGE: &str = "a radius from 0 to 1000000";
 
-fn load_cylinder(f: &mut Fields, sink: &mut Sink) -> Option<Shape> {
+fn load_cylinder(f: &mut Fields, v01: bool, sink: &mut Sink) -> Option<Shape> {
     let base = f
         .req("base", sink)
         .and_then(|(v, p)| point::<3>(v, &p, sink));
@@ -676,7 +689,8 @@ fn load_cylinder(f: &mut Fields, sink: &mut Sink) -> Option<Shape> {
         json::integer_in(v, p, sink, 3, 256, diag::RANGE).map(|x| x as u32)
     });
     let fill = f.req("fill", sink).and_then(|(v, p)| opaque(v, &p, sink));
-    let outline = or_default(f.opt("outline"), true, sink, json::boolean);
+    let outline = load_outline(f, v01, sink);
+    let look = load_look(f, v01, sink);
     if let (Some(a), Some(b)) = (r_top, r_bottom) {
         if a == 0.0 && b == 0.0 {
             sink.push(
@@ -688,6 +702,7 @@ fn load_cylinder(f: &mut Fields, sink: &mut Sink) -> Option<Shape> {
             return None;
         }
     }
+    let (outline, own_outline) = outline?;
     Some(Shape::Cyl(Cyl {
         base: base?,
         r_top: r_top?,
@@ -695,11 +710,12 @@ fn load_cylinder(f: &mut Fields, sink: &mut Sink) -> Option<Shape> {
         height: height?,
         segments: segments?,
         fill: fill?,
-        outline: outline?,
+        outline,
+        look: look?.with(None, own_outline),
     }))
 }
 
-fn load_arrow(f: &mut Fields, sink: &mut Sink) -> Option<Shape> {
+fn load_arrow(f: &mut Fields, v01: bool, sink: &mut Sink) -> Option<Shape> {
     let z = or_default(f.opt("z"), 0.0, sink, coord);
     let from = f
         .req("from", sink)
@@ -712,11 +728,14 @@ fn load_arrow(f: &mut Fields, sink: &mut Sink) -> Option<Shape> {
     let width = size("width", sink);
     let head_width = size("headWidth", sink);
     let head_length = size("headLength", sink);
-    let fill = f.req("fill", sink).and_then(|(v, p)| opaque(v, &p, sink));
+    let fill = f
+        .req("fill", sink)
+        .and_then(|(v, p)| fill_or_paint(v, &p, v01, sink));
     let grow = or_default(f.opt("grow"), 1.0, sink, unit_interval);
     let lay = or_default(f.opt("layer"), 0, sink, layer);
-    let outline = or_default(f.opt("outline"), true, sink, json::boolean);
+    let outline = load_outline(f, v01, sink);
     let opacity = or_default(f.opt("opacity"), 1.0, sink, unit_interval);
+    let look = load_look(f, v01, sink);
     if let (Some(a), Some(b)) = (from, to) {
         if a == b {
             sink.push(
@@ -728,6 +747,8 @@ fn load_arrow(f: &mut Fields, sink: &mut Sink) -> Option<Shape> {
             return None;
         }
     }
+    let (fill, paint) = fill?;
+    let (outline, own_outline) = outline?;
     Some(Shape::Arrow(Arrow {
         z: z?,
         from: from?,
@@ -735,12 +756,235 @@ fn load_arrow(f: &mut Fields, sink: &mut Sink) -> Option<Shape> {
         width: width?,
         head_width: head_width?,
         head_length: head_length?,
-        fill: fill?,
+        fill,
         grow: grow?,
         layer: lay?,
-        outline: outline?,
+        outline,
         opacity: opacity?,
+        look: look?.with(paint, own_outline),
     }))
+}
+
+// ---------------------------------------------------------------- format 0.1 values
+
+const MAX_STOPS: usize = 6;
+const MAX_SOFT: f64 = 64.0;
+
+/// A `fill`: a plain colour, or in a 0.1 scene a gradient. The colour is what a renderer without
+/// gradients draws, the paint's mean for a gradient.
+fn fill_or_paint(
+    v: &Value,
+    pointer: &str,
+    v01: bool,
+    sink: &mut Sink,
+) -> Option<(Rgb, Option<Paint>)> {
+    if v01 && v.is_object() {
+        let paint = load_paint(v, pointer, sink)?;
+        return Some((paint.mean(), Some(paint)));
+    }
+    opaque(v, pointer, sink).map(|c| (c, None))
+}
+
+/// `{"linear": {"from": [x, y], "to": [x, y]}, "stops": [[0, "#rrggbb"], [1, "#rrggbb"]]}` or
+/// `{"radial": {"center": [x, y], "radius": r}, "stops": [...]}`.
+pub(crate) fn load_paint(v: &Value, pointer: &str, sink: &mut Sink) -> Option<Paint> {
+    let mut f = Fields::open(v, pointer, sink)?;
+    let linear = f.opt("linear");
+    let radial = f.opt("radial");
+    let stops = f
+        .req("stops", sink)
+        .and_then(|(v, p)| load_stops(v, &p, sink));
+    let shape = match (linear, radial) {
+        (Some((lv, lp)), None) => {
+            let mut g = Fields::open(lv, &lp, sink);
+            let from = g
+                .as_mut()
+                .and_then(|g| g.req("from", sink))
+                .and_then(|(v, p)| point::<2>(v, &p, sink));
+            let to = g
+                .as_mut()
+                .and_then(|g| g.req("to", sink))
+                .and_then(|(v, p)| point::<2>(v, &p, sink));
+            if let Some(g) = g {
+                g.close(sink);
+            }
+            match (from, to) {
+                (Some(a), Some(b)) if a == b => {
+                    sink.push(
+                        diag::DEGENERATE,
+                        &lp,
+                        "a linear gradient whose from and to are the same point".to_string(),
+                        "two different points",
+                    );
+                    None
+                }
+                (Some(from), Some(to)) => Some(PaintShape::Linear { from, to }),
+                _ => None,
+            }
+        }
+        (None, Some((rv, rp))) => {
+            let mut g = Fields::open(rv, &rp, sink);
+            let center = g
+                .as_mut()
+                .and_then(|g| g.req("center", sink))
+                .and_then(|(v, p)| point::<2>(v, &p, sink));
+            let radius = g
+                .as_mut()
+                .and_then(|g| g.req("radius", sink))
+                .and_then(|(v, p)| positive(v, &p, sink, COORD_LIMIT, SIZE_RANGE));
+            if let Some(g) = g {
+                g.close(sink);
+            }
+            Some(PaintShape::Radial {
+                center: center?,
+                radius: radius?,
+            })
+        }
+        (Some(_), Some(_)) => {
+            sink.push(
+                diag::WRONG_TYPE,
+                pointer,
+                "both \"linear\" and \"radial\"".to_string(),
+                "exactly one of \"linear\" or \"radial\"",
+            );
+            None
+        }
+        (None, None) => {
+            sink.push(
+                diag::MISSING_KEY,
+                pointer,
+                "neither \"linear\" nor \"radial\"".to_string(),
+                "exactly one of \"linear\" or \"radial\"",
+            );
+            None
+        }
+    };
+    f.close(sink);
+    Some(Paint {
+        shape: shape?,
+        stops: stops?,
+    })
+}
+
+/// 2 to 6 stops `[offset, colour]` with offsets from 0 to 1 that never go back.
+fn load_stops(v: &Value, pointer: &str, sink: &mut Sink) -> Option<Vec<(f64, Rgb)>> {
+    let items = json::array(
+        v,
+        pointer,
+        sink,
+        "an array of 2 to 6 stops [offset, colour]",
+    )?;
+    if items.len() < 2 || items.len() > MAX_STOPS {
+        sink.push(
+            diag::RANGE,
+            pointer,
+            format!(
+                "{} {}",
+                items.len(),
+                if items.len() == 1 { "stop" } else { "stops" }
+            ),
+            "2 to 6 stops",
+        );
+        return None;
+    }
+    let mut out = Vec::with_capacity(items.len());
+    let mut ok = true;
+    for (i, item) in items.iter().enumerate() {
+        let ip = json::item(pointer, i);
+        let Some(pair) = json::array(item, &ip, sink, "a stop [offset, colour]") else {
+            ok = false;
+            continue;
+        };
+        if pair.len() != 2 {
+            sink.push(
+                diag::WRONG_TYPE,
+                &ip,
+                describe(item),
+                "a stop [offset, colour]",
+            );
+            ok = false;
+            continue;
+        }
+        let at = json::number_in(
+            &pair[0],
+            &json::item(&ip, 0),
+            sink,
+            0.0,
+            1.0,
+            "a stop offset from 0 to 1",
+        );
+        let rgb = opaque(&pair[1], &json::item(&ip, 1), sink);
+        match (at, rgb) {
+            (Some(at), Some(rgb)) => {
+                if out.last().is_some_and(|&(prev, _): &(f64, Rgb)| at < prev) {
+                    sink.push(
+                        diag::RANGE,
+                        &json::item(&ip, 0),
+                        describe(&pair[0]),
+                        "a stop offset that is not smaller than the one before",
+                    );
+                    ok = false;
+                }
+                out.push((at, rgb));
+            }
+            _ => ok = false,
+        }
+    }
+    ok.then_some(out)
+}
+
+/// The `outline` of a prism, cylinder or arrow: on or off, or in a 0.1 scene `{"color", "px"}`,
+/// which draws it in that colour and width. Returns whether the object has an outline and its own
+/// style, if it gives one.
+fn load_outline(
+    f: &mut Fields,
+    v01: bool,
+    sink: &mut Sink,
+) -> Option<(bool, Option<OutlineStyle>)> {
+    let Some((v, p)) = f.opt("outline") else {
+        return Some((true, None));
+    };
+    if !(v01 && v.is_object()) {
+        return json::boolean(v, &p, sink).map(|b| (b, None));
+    }
+    let mut o = Fields::open(v, &p, sink)?;
+    let color = o.req("color", sink).and_then(|(v, p)| opaque(v, &p, sink));
+    let px = o.req("px", sink).and_then(|(v, p)| {
+        json::number_in(v, &p, sink, 0.5, 8.0, "a line width from 0.5 to 8 pixels")
+    });
+    o.close(sink);
+    Some((
+        true,
+        Some(OutlineStyle {
+            color: color?,
+            px: px?,
+        }),
+    ))
+}
+
+/// `emit` and `soft`, which exist only in a 0.1 scene.
+fn load_look(f: &mut Fields, v01: bool, sink: &mut Sink) -> Option<Look> {
+    if !v01 {
+        return Some(Look::default());
+    }
+    let emit = or_default(f.opt("emit"), 0.0, sink, unit_interval);
+    let soft = or_default(f.opt("soft"), 0.0, sink, |v, p, sink| {
+        json::number_in(v, p, sink, 0.0, MAX_SOFT, "a feather from 0 to 64 pixels")
+    });
+    Some(Look {
+        paint: None,
+        emit: emit?,
+        soft: soft?,
+        outline: None,
+    })
+}
+
+impl Look {
+    fn with(mut self, paint: Option<Paint>, outline: Option<OutlineStyle>) -> Look {
+        self.paint = paint;
+        self.outline = outline;
+        self
+    }
 }
 
 fn text_unsupported(pointer: &str, what: &str, sink: &mut Sink) {
@@ -1023,6 +1267,7 @@ fn load_value(
     v: &Value,
     pointer: &str,
     base: Option<&Shape>,
+    v01: bool,
     sink: &mut Sink,
 ) -> Option<Val> {
     match prop {
@@ -1051,7 +1296,7 @@ fn load_value(
             Some(Val::Profile(profile))
         }
         Prop::Opacity | Prop::Grow => unit_interval(v, pointer, sink).map(Val::Num),
-        Prop::Fill => opaque(v, pointer, sink).map(Val::V3),
+        Prop::Fill => load_fill_value(v, pointer, base, v01, sink),
         Prop::From | Prop::To => point::<2>(v, pointer, sink).map(Val::V2),
         Prop::Pos => {
             let q = json::vector::<2>(v, pointer, sink)?;
@@ -1080,15 +1325,94 @@ fn load_value(
     }
 }
 
+/// The value of a `fill` event. A gradient is animated only toward a gradient of the same shape
+/// and stop count, so that every frame between them is one gradient.
+fn load_fill_value(
+    v: &Value,
+    pointer: &str,
+    base: Option<&Shape>,
+    v01: bool,
+    sink: &mut Sink,
+) -> Option<Val> {
+    let base_paint = match base {
+        Some(Shape::Prism(p)) => p.look.paint.as_ref(),
+        Some(Shape::Arrow(a)) => a.look.paint.as_ref(),
+        _ => None,
+    };
+    match (base_paint, v01 && v.is_object()) {
+        (None, false) => opaque(v, pointer, sink).map(Val::V3),
+        (None, true) => {
+            sink.push_hint(
+                diag::UNKNOWN_PROPERTY,
+                pointer,
+                "a gradient for an object whose fill is a plain colour".to_string(),
+                "a plain colour: a fill is animated between two colours or between two gradients",
+                "give the object a gradient fill, or animate to a plain colour".to_string(),
+            );
+            None
+        }
+        (Some(_), false) => {
+            sink.push_hint(
+                diag::UNKNOWN_PROPERTY,
+                pointer,
+                describe(v),
+                "a gradient with the same shape and stop count as the object's fill",
+                "a fill is animated between two colours or between two gradients".to_string(),
+            );
+            None
+        }
+        (Some(base), true) => {
+            let paint = load_paint(v, pointer, sink)?;
+            let same_shape = matches!(
+                (base.shape, paint.shape),
+                (PaintShape::Linear { .. }, PaintShape::Linear { .. })
+                    | (PaintShape::Radial { .. }, PaintShape::Radial { .. })
+            );
+            if !same_shape || base.stops.len() != paint.stops.len() {
+                sink.push_hint(
+                    diag::UNKNOWN_PROPERTY,
+                    pointer,
+                    format!(
+                        "a gradient that differs from the object's in shape or in stop count ({} stops)",
+                        paint.stops.len()
+                    ),
+                    &format!(
+                        "a {} gradient with {} stops, like the object's fill",
+                        match base.shape {
+                            PaintShape::Linear { .. } => "linear",
+                            PaintShape::Radial { .. } => "radial",
+                        },
+                        base.stops.len()
+                    ),
+                    "only gradients of one shape and stop count can be animated into each other"
+                        .to_string(),
+                );
+                return None;
+            }
+            Some(Val::Paint(paint))
+        }
+    }
+}
+
+/// What reading an event needs to know about the scene around it.
+#[derive(Clone, Copy)]
+struct EventEnv {
+    /// The scene's length, when `meta` could be read.
+    duration: Option<f64>,
+    /// Whether the scene is format 0.1.
+    v01: bool,
+}
+
 fn load_event(
     v: &Value,
     pointer: &str,
     slots: &[Slot],
     ids: &Ids,
-    duration: Option<f64>,
+    env: EventEnv,
     sink: &mut Sink,
     out: &mut Vec<Event>,
 ) {
+    let EventEnv { duration, v01 } = env;
     let Some(mut f) = Fields::open(v, pointer, sink) else {
         return;
     };
@@ -1175,7 +1499,7 @@ fn load_event(
                     Some(mut to) => {
                         for prop in [Prop::CamPosition, Prop::CamTarget, Prop::CamFov] {
                             if let Some((pv, pp)) = to.opt(prop.name()) {
-                                match load_value(prop, pv, &pp, None, sink) {
+                                match load_value(prop, pv, &pp, None, v01, sink) {
                                     Some(val) => parts.push((Target::Camera, prop, None, val)),
                                     None => ok = false,
                                 }
@@ -1235,9 +1559,10 @@ fn load_event(
                             let base = slots[i].shape.as_ref();
                             let from_val = match from {
                                 None => Some(None),
-                                Some((v, p)) => load_value(prop, v, &p, base, sink).map(Some),
+                                Some((v, p)) => load_value(prop, v, &p, base, v01, sink).map(Some),
                             };
-                            let to_val = to.and_then(|(v, p)| load_value(prop, v, &p, base, sink));
+                            let to_val =
+                                to.and_then(|(v, p)| load_value(prop, v, &p, base, v01, sink));
                             match (from_val, to_val) {
                                 (Some(a), Some(b)) => parts.push((Target::Object(i), prop, a, b)),
                                 _ => ok = false,
@@ -1270,7 +1595,7 @@ fn load_event(
                         parts.push((Target::Object(i), prop, Some(Val::Num(0.0)), Val::Num(1.0)));
                     } else {
                         let base = slots[i].shape.as_ref();
-                        match to.and_then(|(v, p)| load_value(prop, v, &p, base, sink)) {
+                        match to.and_then(|(v, p)| load_value(prop, v, &p, base, v01, sink)) {
                             Some(val) => parts.push((Target::Object(i), prop, None, val)),
                             None => ok = false,
                         }
