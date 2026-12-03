@@ -1,15 +1,15 @@
 // Starts the pinned Chrome for Testing in new headless mode and makes sure it never outlives us.
 //
 // The browser is the full Chrome for Testing build, not chrome-headless-shell: the shell build
-// hangs in getContext('webgl2') on this machine. Every launch gets its own user-data-dir. Every
-// browser started here is recorded with its process group, and the group is killed when the
-// session closes, when the process exits and on a signal.
-import { mkdtempSync, rmSync, existsSync, readFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+// hangs in getContext('webgl2') on this machine. Every launch gets its own process group and its own
+// profile directory (see process-group-cleanup.js for the naming and for what removes them).
+import { existsSync, readFileSync, rmSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Browser, computeExecutablePath } from "@puppeteer/browsers";
 import puppeteer from "puppeteer-core";
+import { installCleanupHandlers, makeProfileDir, stopBrowser, trackBrowser } from "./process-group-cleanup.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const pkg = JSON.parse(readFileSync(join(here, "..", "package.json"), "utf8"));
@@ -20,9 +20,10 @@ export const chromeBuildId = () => pkg.config.chrome;
 /** Where browsers are cached: FLATSHADE_GL_BROWSERS_DIR, else ~/.cache/flatshade-gl/browsers. */
 export const browsersDir = () => process.env.FLATSHADE_GL_BROWSERS_DIR || join(homedir(), ".cache", "flatshade-gl", "browsers");
 
-/** The pinned Chrome executable (FLATSHADE_GL_CHROME overrides the path). */
-export function chromeExecutable() {
-  const exe = process.env.FLATSHADE_GL_CHROME
+/** The pinned Chrome executable (`override`, then FLATSHADE_GL_CHROME, name another path). */
+export function chromeExecutable(override) {
+  const exe = override
+    || process.env.FLATSHADE_GL_CHROME
     || computeExecutablePath({ browser: Browser.CHROME, buildId: chromeBuildId(), cacheDir: browsersDir() });
   if (!existsSync(exe)) {
     throw new Error(`Chrome for Testing ${chromeBuildId()} is not at ${exe}; run \`npm run install-chrome\` (or set FLATSHADE_GL_BROWSERS_DIR)`);
@@ -30,56 +31,46 @@ export function chromeExecutable() {
   return exe;
 }
 
-const tracked = new Set();
-
-function killGroup(pid, signal) {
-  for (const target of [-pid, pid]) {
-    try {
-      process.kill(target, signal);
-    } catch {
-      // the group or process is already gone
-    }
-  }
-}
-
-function killAllTracked() {
-  for (const pid of tracked) killGroup(pid, "SIGKILL");
-  tracked.clear();
-}
-
-process.on("exit", killAllTracked);
-for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
-  process.on(signal, () => {
-    killAllTracked();
-    process.exit(130);
-  });
-}
+/** A browser that does not start, or is not the pinned version. The driver exits 2 on it. */
+export class BrowserLaunchError extends Error {}
 
 /**
- * Launches a fresh browser and opens a page in it.
- * Returns { browser, page, pid, close }; `close` is idempotent and always removes the process group.
+ * Launches a fresh browser and opens a page in it. `executablePath` names a Chrome other than the
+ * pinned one; without it the browser's version must be the pinned build.
+ * Returns { browser, page, pid, version, close }; `close` is idempotent and always removes the
+ * process group and the profile directory.
  */
-export async function launchChrome({ viewport = { width: 1280, height: 720 }, protocolTimeout = 180000, onPageError } = {}) {
-  const userDataDir = mkdtempSync(join(tmpdir(), "flatshade-gl-"));
+export async function launchChrome({
+  viewport = { width: 1280, height: 720 },
+  protocolTimeout = 180000,
+  launchTimeoutMs = 30000,
+  executablePath,
+  onPageError,
+} = {}) {
+  installCleanupHandlers();
+  const exe = chromeExecutable(executablePath);
+  const userDataDir = makeProfileDir();
   let browser;
   try {
     browser = await puppeteer.launch({
-      executablePath: chromeExecutable(),
+      executablePath: exe,
       headless: true,
       userDataDir,
       args: ["--no-first-run", "--no-default-browser-check", "--hide-scrollbars", "--mute-audio"],
       defaultViewport: { ...viewport, deviceScaleFactor: 1 },
       protocolTimeout,
+      timeout: launchTimeoutMs,
+      detached: true, // its own process group, so the whole tree can be signalled
       handleSIGINT: false,
       handleSIGTERM: false,
       handleSIGHUP: false,
     });
   } catch (e) {
     rmSync(userDataDir, { recursive: true, force: true });
-    throw e;
+    throw new BrowserLaunchError(`Chrome did not start within ${launchTimeoutMs / 1000} s: ${e.message}`);
   }
   const pid = browser.process()?.pid;
-  if (pid) tracked.add(pid);
+  if (pid) trackBrowser(pid, userDataDir);
   let closed = false;
   async function close() {
     if (closed) return;
@@ -87,20 +78,18 @@ export async function launchChrome({ viewport = { width: 1280, height: 720 }, pr
     try {
       await Promise.race([browser.close(), new Promise((r) => setTimeout(r, 5000))]);
     } catch {
-      // the browser is killed below either way
+      // the group is stopped below either way
     }
-    if (pid) {
-      killGroup(pid, "SIGTERM");
-      await new Promise((r) => setTimeout(r, 200));
-      killGroup(pid, "SIGKILL");
-      tracked.delete(pid);
-    }
-    rmSync(userDataDir, { recursive: true, force: true });
+    await stopBrowser(pid);
   }
   try {
+    const version = (await browser.version()).replace(/^.*\//, "");
+    if (!executablePath && !process.env.FLATSHADE_GL_CHROME && version !== chromeBuildId()) {
+      throw new BrowserLaunchError(`the browser is Chrome ${version} but this package is pinned to ${chromeBuildId()}; pass --chrome to use another`);
+    }
     const page = await browser.newPage();
     page.on("pageerror", (e) => (onPageError ? onPageError(e) : console.error("[page error]", e.message)));
-    return { browser, page, pid, close };
+    return { browser, page, pid, version, close };
   } catch (e) {
     await close();
     throw e;
