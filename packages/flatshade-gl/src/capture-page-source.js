@@ -1,0 +1,97 @@
+// The page side of frame capture, as source text the driver evaluates in the player page.
+//
+// A frame is drawn on the main thread, snapshotted with createImageBitmap, and handed to one of a
+// few workers that encode it as PNG and POST it to the page server. Nothing is POSTed from the main
+// thread (a blob POST there runs out of blob memory at 4K), and the main thread draws the next frame
+// while the workers encode. `capture` resolves when every listed frame has been accepted by the
+// server, and reports per frame whether a triangle of the geometry reaches the frame.
+export const CAPTURE_PAGE_SOURCE = `(() => {
+  const workerSource = [
+    'onmessage = async (e) => {',
+    '  const { bmp, frame, origin } = e.data;',
+    '  try {',
+    '    const oc = new OffscreenCanvas(bmp.width, bmp.height);',
+    '    oc.getContext("2d").drawImage(bmp, 0, 0);',
+    '    bmp.close();',
+    '    const blob = await oc.convertToBlob({ type: "image/png" });',
+    '    const r = await fetch(origin + "/sink?name=frame-" + frame, { method: "POST", body: blob });',
+    '    if (!r.ok) throw new Error("sink answered " + r.status);',
+    '    postMessage({ frame });',
+    '  } catch (err) { postMessage({ frame, error: String(err && err.message || err) }); }',
+    '};',
+  ].join('\\n');
+  let workers = [];
+  let lost = false;
+
+  function watchContext() {
+    lost = false;
+    const canvas = document.querySelector('canvas');
+    canvas.addEventListener('webglcontextlost', () => { lost = true; });
+  }
+
+  function startWorkers(count) {
+    stopWorkers();
+    const url = URL.createObjectURL(new Blob([workerSource], { type: 'text/javascript' }));
+    workers = Array.from({ length: count }, () => {
+      const w = new Worker(url);
+      const slot = { w, waiting: new Map() };
+      w.onmessage = (e) => {
+        const done = slot.waiting.get(e.data.frame);
+        slot.waiting.delete(e.data.frame);
+        if (done) done(e.data.error);
+      };
+      return slot;
+    });
+  }
+
+  function stopWorkers() {
+    for (const s of workers) s.w.terminate();
+    workers = [];
+  }
+
+  // A second handle on the scene, only to ask whether any triangle reaches the frame: a frame with
+  // geometry in view that comes out as one colour is a failed draw, one with nothing in view is not.
+  let geometry = null;
+  async function prepareVisibility(sceneText) {
+    const wasm = await import('/wasm/flatshade_wasm.js');
+    await wasm.default();
+    if (geometry) geometry.free();
+    geometry = wasm.load(sceneText);
+  }
+
+  function triangleInView(t) {
+    geometry.geometry(t, 0, 0);
+    const v = geometry.vertices();
+    const [w, h] = [geometry.width(), geometry.height()];
+    for (let i = 0; i + 17 < v.length; i += 18) {
+      const xs = [v[i], v[i + 6], v[i + 12]];
+      const ys = [v[i + 1], v[i + 7], v[i + 13]];
+      if (Math.max(...xs) >= 0 && Math.min(...xs) <= w && Math.max(...ys) >= 0 && Math.min(...ys) <= h) return true;
+    }
+    return false;
+  }
+
+  // Draws and encodes the listed { t, index } frames with up to \`depth\` encodes in flight.
+  async function capture(list, depth) {
+    const inflight = new Set();
+    const visible = [];
+    for (const [k, { t, index }] of list.entries()) {
+      if (lost) throw new Error('webgl context lost');
+      window.glPlayer.seek(t, index);
+      visible.push(triangleInView(t));
+      const bmp = await createImageBitmap(document.querySelector('canvas'));
+      const slot = workers[k % workers.length];
+      const p = new Promise((resolve, reject) => {
+        slot.waiting.set(index, (error) => (error ? reject(new Error(error)) : resolve()));
+        slot.w.postMessage({ bmp, frame: index, origin: location.origin }, [bmp]);
+      }).finally(() => inflight.delete(p));
+      inflight.add(p);
+      if (inflight.size >= depth) await Promise.race(inflight);
+    }
+    await Promise.all(inflight);
+    if (lost) throw new Error('webgl context lost');
+    return visible;
+  }
+
+  window.frameCapture = { watchContext, prepareVisibility, startWorkers, stopWorkers, capture, isLost: () => lost };
+})();`;

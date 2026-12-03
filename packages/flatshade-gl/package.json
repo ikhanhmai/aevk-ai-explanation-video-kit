@@ -5,7 +5,7 @@
   "license": "MIT OR Apache-2.0",
   "private": true,
   "type": "module",
-  "bin": { "flatshade-gl": "src/cli-still-hash.js" },
+  "bin": { "flatshade-gl": "src/cli-driver.js" },
   "engines": { "node": ">=22" },
   "config": { "chrome": "158.0.8127.107" },
   "scripts": {
