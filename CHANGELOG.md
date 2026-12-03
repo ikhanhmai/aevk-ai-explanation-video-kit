@@ -9,6 +9,8 @@ All notable changes to the crates in this workspace. The crates share one versio
 - `flatshade-wasm`: scene loading and per-frame geometry for WebAssembly (not published).
 - `flatshade-gl` (a Node package, not a crate): an opt-in GPU renderer for 0.1 scenes in headless Chrome on a Mac GPU,
   with a capture driver, a draw-order check and a `reap` command for stray browsers.
+- `flatshade`: the FS0101 error for an unsupported `format` has new `expected` and `hint` text (the code and pointer
+  are unchanged).
 
 ## 0.0.1 (2026-12-01)
 

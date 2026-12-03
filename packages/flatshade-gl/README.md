@@ -18,12 +18,12 @@ are flatshade's, composited by the caller.
 - **Determinism has a scope.** On one machine, with the pinned Chrome and the same GPU driver, a frame is the same
   bytes whatever was drawn before it: forward, reverse and shuffled renders hash equal, and `verify-order` checks it.
   Across machines, drivers or Chrome builds the bytes can differ and the claim becomes a similarity one: the same
-  picture to within a PSNR you measure (the studio files a PSNR floor of 50 dB with a written cause when it accepts
-  a difference). A golden frame belongs to one Chrome, one GPU string, one three.js, one geometry module and one look.
+  picture to within a PSNR you measure (a pipeline can pin a PSNR floor, say 50 dB, and record a written cause whenever it
+  accepts a difference). A golden frame belongs to one Chrome, one GPU string, one three.js, one geometry module and one look.
 - **It is not part of the "one binary" path.** `flatshade` alone, on any machine and operating system, renders a
   scene to the same bytes everywhere (CI compares frame hashes on four systems). `flatshade-gl` is a second, opt-in
-  renderer for scenes in format `flatshade/0.1` that want gradients, glow and soft edges; a film chooses it with one
-  line in its bible, and without that line nothing in this package runs.
+  renderer for scenes in format `flatshade/0.1` that want gradients, glow and soft edges; a project opts in with
+  one line of its own configuration, and without that line nothing in this package runs.
 - **What CI covers.** The look schema, the PNG codec, the report document, the frame sampling and the `reap` logic
   run on Linux with no GPU. The GPU tests run on a Mac (`npm test`), and the CI has no Mac GPU runner for them.
 
