@@ -5,7 +5,7 @@
 //
 // It runs the wasm-bindgen command line tool (the version that matches the wasm-bindgen crate,
 // see Cargo.toml) on the built module, then:
-//   1. compares the geometry of ten times of two scenes with tests/geometry-digests.txt, which the
+//   1. compares the geometry of ten times of three scenes with tests/geometry-digests.txt, which the
 //      native test of this crate checks against the native build, so native and wasm are
 //      byte-identical;
 //   2. asks for a later time before an earlier one and expects the earlier one to be unchanged;
@@ -56,6 +56,7 @@ function digest(scene) {
 const scenes = {
   "hydraulic-press": readFileSync(join(root, "crates/flatshade/scenes/hydraulic-press.json"), "utf8"),
   gradients: readFileSync(join(root, "crates/flatshade/tests/fixtures/v0_1/gradients.json"), "utf8"),
+  "group-nested": readFileSync(join(root, "crates/flatshade/tests/fixtures/v0_1/group-nested.json"), "utf8"),
 };
 const want = readFileSync(join(here, "geometry-digests.txt"), "utf8").trim().split("\n");
 const got = [];

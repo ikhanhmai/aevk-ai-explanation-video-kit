@@ -1,4 +1,4 @@
-//! The native geometry of ten times of two scenes, as SHA-256 digests in `geometry-digests.txt`.
+//! The native geometry of ten times of three scenes, as SHA-256 digests in `geometry-digests.txt`.
 //!
 //! `smoke.mjs` computes the same digests from the WebAssembly build and compares them with the
 //! same file, so native and WebAssembly output are byte-identical when both tests pass.
@@ -11,11 +11,15 @@ use flatshade_wasm::SceneHandle;
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
-const SCENES: [(&str, &str); 2] = [
+const SCENES: [(&str, &str); 3] = [
     ("hydraulic-press", flatshade::EXAMPLE_SCENE),
     (
         "gradients",
         include_str!("../../flatshade/tests/fixtures/v0_1/gradients.json"),
+    ),
+    (
+        "group-nested",
+        include_str!("../../flatshade/tests/fixtures/v0_1/group-nested.json"),
     ),
 ];
 
