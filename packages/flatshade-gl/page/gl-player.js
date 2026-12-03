@@ -131,7 +131,16 @@ async function postPng(name) {
   oc.getContext("2d").putImageData(new ImageData(new Uint8ClampedArray(rgba.buffer, rgba.byteOffset, rgba.length), width, height), 0, 0);
   const blob = await oc.convertToBlob({ type: "image/png" });
   const sinkToken = new URLSearchParams(location.search).get("sink");
-  const res = await fetch(`/sink/${sinkToken}?name=${encodeURIComponent(name)}`, { method: "POST", body: blob });
+  // Retry a network error (not an HTTP answer) twice; see the capture worker. The upload is idempotent.
+  let res;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      res = await fetch(`/sink/${sinkToken}?name=${encodeURIComponent(name)}`, { method: "POST", body: blob });
+      break;
+    } catch (err) {
+      if (attempt >= 2) throw err;
+    }
+  }
   if (!res.ok) throw new Error(`sink answered ${res.status}`);
   return blob.size;
 }
