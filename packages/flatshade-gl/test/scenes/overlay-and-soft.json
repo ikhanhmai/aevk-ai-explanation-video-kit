@@ -1,0 +1,36 @@
+{
+  "format": "flatshade/0.1",
+  "meta": { "width": 160, "height": 90, "duration": 3.0, "fps": 30 },
+  "style": { "background": "#0d1b2a", "outline": { "color": "#05080f", "px": 1.5 } },
+  "camera": { "fov": 35, "position": [0, 2, 28], "target": [0, 2, 0], "near": 1, "far": 200 },
+  "objects": [
+    { "id": "backdrop", "type": "polygon", "z": -20, "outline": false,
+      "profile": [[-60, -20], [60, -20], [60, 40], [-60, 40]],
+      "fill": { "radial": { "center": [0, 6], "radius": 40 },
+                "stops": [[0, "#3a506b"], [0.6, "#1c2541"], [1, "#0b132b"]] } },
+    { "id": "moon", "type": "polygon", "z": -15, "outline": false, "emit": 0.9, "soft": 8,
+      "profile": [[14, 10], [13, 12.5], [10.5, 13.5], [8, 12.5], [7, 10], [8, 7.5], [10.5, 6.5], [13, 7.5]],
+      "fill": "#f4f1de" },
+    { "id": "floor", "type": "prism", "z": [4, -12], "fill": "#1b263b",
+      "profile": [[-40, -6], [40, -6], [40, -4], [-40, -4]] },
+    { "id": "tower", "type": "prism", "z": [0, -5], "sideFill": "#a85a44",
+      "outline": { "color": "#3d1c12", "px": 3 },
+      "profile": [[-9, -4], [-4, -4], [-4, 9], [-9, 9]],
+      "fill": { "linear": { "from": [0, -4], "to": [0, 9] }, "stops": [[0, "#e07a5f"], [1, "#f2cc8f"]] } },
+    { "id": "glass", "type": "prism", "z": [1, -1], "fill": "#81b29a", "opacity": 0.45,
+      "profile": [[-2, -4], [5, -4], [5, 3], [-2, 3]] },
+    { "id": "decal", "type": "polygon", "z": 1.0, "layer": 2, "outline": false,
+      "profile": [[-1, -2], [3, -2], [3, 1], [-1, 1]], "fill": "#f4f1de" },
+    { "id": "lamp", "type": "cylinder", "base": [9, -4, 0], "radiusTop": 0.8, "radiusBottom": 1.2,
+      "height": 7, "fill": "#ffd166", "emit": 0.7, "soft": 3 },
+    { "id": "flow", "type": "arrow", "z": 0.5, "from": [-14, 4], "to": [-10, 4], "emit": 0.3,
+      "width": 0.8, "headWidth": 2.0, "headLength": 1.6, "outline": { "color": "#ffffff", "px": 1 },
+      "fill": { "linear": { "from": [-14, 4], "to": [-10, 4] }, "stops": [[0, "#06d6a0"], [0.5, "#118ab2"], [1, "#ef476f"]] } }
+  ],
+  "timeline": [
+    { "do": "grow-arrow", "target": "flow", "at": 0.2, "dur": 0.8 },
+    { "do": "tween", "target": "tower", "prop": "fill", "at": 0.5, "dur": 1.5,
+      "to": { "linear": { "from": [0, -4], "to": [0, 9] }, "stops": [[0, "#264653"], [1, "#2a9d8f"]] } },
+    { "do": "camera-move", "to": { "position": [6, 3, 26] }, "at": 1.0, "dur": 1.5, "ease": "inOutQuad" }
+  ]
+}

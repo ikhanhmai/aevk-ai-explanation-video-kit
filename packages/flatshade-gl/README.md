@@ -1,0 +1,201 @@
+# flatshade-gl
+
+A GPU player for [flatshade](../../crates/flatshade) scenes. It runs in headless Chrome on a Metal GPU,
+asks `flatshade-wasm` for the triangles of a frame, shades them with the paints, outlines, soft edges,
+haze, bloom, grade and grain that a *look* file asks for, and writes PNGs or prints hashes. It never
+interprets a scene itself, so the loader, the timeline and the diagnostics are flatshade's own.
+
+No house look lives here: a look is data the caller supplies. Text is not drawn: labels and captions
+are flatshade's, composited by the caller.
+
+## What it needs, and what it promises
+
+- **A Mac with a GPU.** The frames are drawn by Metal through ANGLE in Chrome for Testing. Linux and Windows machines,
+  and any machine without a hardware GPU, are not supported: the driver refuses a software rasteriser (SwiftShader,
+  llvmpipe, lavapipe) unless `--allow-software` is given, and then the frames are close to the GPU's but not equal
+  (see "Software rendering" below). Node 22 or newer, Chrome for Testing as pinned in `package.json` (downloaded by
+  `npm run install-chrome`, never bundled), and for a film the `ffmpeg` that encodes the raw frames.
+- **Determinism has a scope.** On one machine, with the pinned Chrome and the same GPU driver, a frame is the same
+  bytes whatever was drawn before it: forward, reverse and shuffled renders hash equal, and `verify-order` checks it.
+  Across machines, drivers or Chrome builds the bytes can differ and the claim becomes a similarity one: the same
+  picture to within a PSNR you measure (a pipeline can pin a PSNR floor, say 50 dB, and record a written cause whenever it
+  accepts a difference). A golden frame belongs to one Chrome, one GPU string, one three.js, one geometry module and one look.
+- **It is not part of the "one binary" path.** `flatshade` alone, on any machine and operating system, renders a
+  scene to the same bytes everywhere (CI compares frame hashes on four systems). `flatshade-gl` is a second, opt-in
+  renderer for scenes in format `flatshade/0.1` that want gradients, glow and soft edges; a project opts in with
+  one line of its own configuration, and without that line nothing in this package runs.
+- **What CI covers.** The look schema, the PNG codec, the report document, the frame sampling and the `reap` logic
+  run on Linux with no GPU. The GPU tests run on a Mac (`npm test`), and the CI has no Mac GPU runner for them.
+
+```text
+flatshade-gl still <scene.json> [--look look.json] --at t1,t2 --out dir|file.png [--ids] [--size WxH]
+flatshade-gl hash  <scene.json> [--look look.json] [--order forward|reverse|shuffle|neighbour] [--frames a-b] [--size WxH]
+flatshade-gl render <scene.json> [--look look.json] --raw [--frames a:b] [--chrome path] [--timeout-frame S]
+                    [--reload-every N] [--expect-gpu REGEX] [--allow-software] [--json-report F] [--hashes F]
+flatshade-gl verify-order <scene.json> [--look look.json] [--sample N]
+flatshade-gl reap [--dry-run]
+```
+
+- `still` writes `still_<t>.png` per time (three decimals, as `flatshade still`) and prints the path, the time, the
+  size and the SHA-256 of the frame's RGBA bytes. `--ids` also writes `still_<t>.ids.png` (entity numbers, indexed
+  8-bit up to 255 entities, 16-bit grey above) and `.ids.json`, from the GL id pass at the look's supersampling.
+- `hash` prints `<frame index> <sha256>` per frame and a final `digest` line, the layout of `flatshade hash`. The
+  frames are drawn in the order asked for and printed in frame order, so equal output for `forward` and `reverse` shows
+  that a frame does not depend on the ones drawn before it. `neighbour` draws each frame straight after the frame
+  before it.
+- `--size` renders at another size; lengths the scene gives in pixels scale by the change in height, as in flatshade.
+- Exit codes: 0 done, 1 the scene, the look or the GPU was refused or rendering failed (the scene's diagnostics, or
+  the look's pointers, are printed), 2 bad usage.
+
+## The capture driver: `render`, `verify-order`, `reap`
+
+`render` draws every frame of a scene in one pinned browser and writes raw RGBA to standard output: `frames *
+width * height * 4` bytes in frame order and nothing else, the contract of `flatshade render --raw`, so an encoder
+reads it from a pipe. Standard error carries progress lines and ends with one JSON report. The command writes no
+file except `--json-report` and `--hashes`; write the video to a `.part` file and rename it on success.
+
+```sh
+flatshade-gl render scene.json --look look.json --raw 2>report.log | ffmpeg -f rawvideo -pix_fmt rgba -s 1080x1920 -r 30 -i - out.mp4
+```
+
+| Exit | Meaning |
+|---|---|
+| 0 | Every frame was written. |
+| 1 | The scene or look is invalid (the diagnostics are printed and are in the report). |
+| 2 | The environment failed: no usable GPU, a renderer that does not match `--expect-gpu` or is a software rasteriser, Chrome missing or not the pinned version, the sentinel frame differs from its golden, a timeout, a lost WebGL context, a blank frame, or a closed output. |
+| 3 | An internal error. |
+| 64 | Bad usage. |
+
+- **Frames.** The count is the scene's own, never a default. `--frames a:b` draws frames `a` up to but not including
+  `b` (either side may be left out) and only narrows the range; frame `i` shows the time `i / fps`.
+- **Browser.** The Chrome for Testing build pinned in `package.json`; another version is refused unless `--chrome`
+  names an executable. The version, the GPU string, three.js, the SHA-256 of the wasm module and of the look are in
+  the report.
+- **GPU.** The renderer string must match `--expect-gpu` (default: an Apple GPU on Metal, in either word order) and
+  SwiftShader, llvmpipe and lavapipe are refused unless `--allow-software` is given. Before the scene, a fixed
+  sentinel frame (`src/sentinel-frame.json`) is drawn and its hash compared with the golden filed under the Chrome
+  version and GPU string; a mismatch exits 2 and prints both hashes. A browser and GPU pair with no golden is
+  reported as `unverified` with a warning. `render --print-sentinel` prints the hash to file a golden for a new
+  machine.
+- **Blank and lost frames.** The page asks flatshade's geometry whether any triangle reaches the frame; a frame with
+  geometry in view that comes out as one colour exits 2, and so does an empty id pass on every 100th frame. A frame
+  with nothing in view renders the background and is fine. A `webglcontextlost` event fails the next frame.
+- **Timeouts.** Launch 30 s, scene load 30 s, `--timeout-frame` (default 10 s) for each frame of a batch of four,
+  and `frames * 0.5 s + 60 s` for the whole run. A timeout kills the browser and exits 2.
+- **Orphans.** The browser runs in its own process group with a profile directory
+  `$TMPDIR/flatshade-gl-<driver pid>-<random>` and a `<dir>.pid` file. On exit, SIGINT, SIGTERM, SIGHUP, an uncaught
+  error or a closed output the group gets SIGTERM, SIGKILL after 3 s, and the directory is removed. If the driver
+  itself is killed with SIGKILL, `flatshade-gl reap` stops the browsers whose `--user-data-dir` starts with
+  `flatshade-gl-<pid>-` and whose driver `<pid>` is no longer running, and removes their directories; it touches
+  nothing else. `--dry-run` only lists them.
+- **Memory.** The page is reloaded every `--reload-every` frames (default 3000; the 9,000-frame soak grew memory 3
+  to 7% without a reload) and the sentinel is drawn again. A frame does not depend on history, so this changes no byte.
+- **Capture path.** Frames are drawn on the main thread, snapshotted, and encoded as PNG by four workers that POST
+  them to the local page server; the driver decodes them to RGBA. The decoded bytes equal the player's own read-back
+  (the tests compare the hashes). Cost is in the report: `msPerFrame` is the mean over the frame loop and p50 and
+  p95 over batches of four frames, measured between finished batches, so it includes decoding and writing.
+- **Report.** One line of JSON: `exit` (code, reason, message, diagnostics), `versions`, `gpu`, `sentinel`,
+  `sceneFrames`, `frames`, `wallMs`, `msPerFrame`, `reloads`, and `frameSha256` (one SHA-256 of the RGBA bytes per
+  frame when `--hashes F` is given; the file `F` has `<frame> <sha256>` lines).
+
+`verify-order` draws `--sample N` frames (default 12, spread over the scene) forward, in reverse, shuffled with a
+fixed seed, and each straight after its neighbour, each order in a fresh browser, and prints a JSON document with
+the hashes compared. It exits 0 when they are identical and 2 when they are not.
+
+## Setup
+
+```sh
+npm ci
+npm run install-chrome     # Chrome for Testing, pinned in package.json; downloaded, never redistributed
+npm run build-wasm         # builds crates/flatshade-wasm into wasm-pkg (needs rustup, wasm-bindgen-cli 0.2.130)
+npm test
+```
+
+The browser is the full Chrome for Testing in new headless mode, not `chrome-headless-shell`, which hangs in
+`getContext('webgl2')`. `FLATSHADE_GL_BROWSERS_DIR` points at an existing browser cache (default
+`~/.cache/flatshade-gl/browsers`); `FLATSHADE_GL_CHROME` names an executable. A session refuses a renderer that does
+not match `Metal` (`FLATSHADE_GL_RENDERER_PATTERN` changes the pattern), because a software rasteriser draws
+different bytes. Every Chrome started is killed with its process group when the session closes, when the process
+exits and on a signal.
+
+## The look: `look-gl/0.1`
+
+A JSON object. Every key is optional and a pass whose key is absent is off; `{"format": "look-gl/0.1"}` renders the
+plain scene. A present section, even `{}`, turns its pass on with the defaults below. Unknown keys, bad colours and
+out-of-range numbers are refused at load with the JSON pointer of the key (`src/look-schema-validate.js`).
+
+| Key | Values (default) | Pass |
+|---|---|---|
+| `format` | `"look-gl/0.1"` (required) | |
+| `ssaa` | whole number 1 to 4 (2) | The scene is drawn this many times larger on each side and averaged down. |
+| `outline` | `colour` (scene's), `px` 0.5 to 8 (scene's), `scale` (1) | Lines where the face changes, in the colour and width of the object in front; an object's own outline wins over `colour` and `px`; `scale` multiplies every width. Decals without an outline draw none. |
+| `haze` | `colour`, `far` (required), `near` (0), `strength` 0 to 1 (1) | Colour pulled toward `colour` with the view distance between `near` and `far`, in scene units. The background is left alone. |
+| `bloom` | `threshold` (0), `strength` (0.6), `radius` 0 to 1 (0.5), `levels` 1 to 8 (5) | The emit mask, through a fixed mip chain of that many levels from half the output size down; `radius` mixes the wide levels in. |
+| `key` | `direction` `[x, y]` (required, y down), `strength` -1 to 1 (0.2) | A wash across the frame: brighter by `strength` on the side the light comes from, darker on the other. |
+| `grade` | `saturation` 0 to 4 (1), `curve` 2 to 16 points `[x, y]` | Saturation about luma; a piecewise-linear tone curve baked into a 256-entry table. |
+| `vignette` | `strength` (0.3), `radius` (0.5), `softness` (0.6) | Darkening from `radius` to `radius + softness`, where 1 is the corner of the frame. |
+| `grain` | `amount` 0 to 0.5 (0.03), `seed` (0) | Integer noise of the pixel, the frame index and the seed, added at the output size. |
+
+Colours are `#rrggbb`. The spelling is `colour` throughout the look; the scene format keeps `color`.
+
+## Passes
+
+All at the supersampled size unless noted: scene (paints and ids of the triangles), outline (from id and depth
+edges), feather and haze, bloom, grade, then resolve to the output size with the grain.
+
+- **Paints.** Gradients are evaluated per pixel from the world x and y the geometry export carries, perspective
+  correct, as an interpolation of the stops in sRGB. Opaque faces draw first with a depth test; overlay faces (decals
+  and translucent objects) draw after, in file order, blended, and own a pixel from half opacity up.
+- **Feather (`soft`).** For the objects whose `soft` is above 0 the frame is drawn twice, with and without them. At
+  output resolution their coverage is blurred by a Gaussian whose width is `soft / 4` pixels per source, and put
+  over the frame without them where they are in front, so a nearer hard object keeps its edge. The feather
+  applies to colour; their emission is smoothed by the bloom. A translucent soft object is not recomposed.
+- **Colour.** Everything is display-referred sRGB: colour management is off and a flat fill leaves as the bytes
+  it was given.
+
+## Determinism rules
+
+1. Programs, materials, render targets, the bloom chain and the curve table are created at load from the scene and
+   the look. The tests check that the program, texture and geometry counts do not change from frame to frame.
+2. A frame only rewrites buffers and sets uniforms; whether a pass runs depends on the look and on counts in the
+   frame, never on the time.
+3. No random numbers, clocks or animation frames in the draw path; the grain takes `(frame index, seed)`.
+4. No caches. The tests draw 60 frames forward, reverse, shuffled and each after its neighbour and require the same
+   hashes, and repeat a frame after unrelated frames.
+
+The hashes are for one machine and one Chrome: a SwiftShader fallback gives different bytes.
+
+### Software rendering
+
+`--allow-software` lets the driver run when the browser reports a software renderer, for example when `--chrome` names a
+wrapper that starts Chrome with `--use-angle=swiftshader --use-gl=angle --enable-unsafe-swiftshader`. It is for
+checking and for a machine with no GPU, not for a film: the sentinel frame has no golden for it (the report says
+`unverified`), the frames are not the Mac's bytes, and the driver's whole-run timeout (0.5 s a frame plus 60 s) is
+shorter than a software render of more than about 150 frames, so a long scene has to be drawn in `--frames` ranges.
+Measured once, on an M3 Ultra with SwiftShader through such a wrapper: a 304-frame 1080p scene took 466 s (1.53 s a
+frame) against 19.4 s on the GPU, and the frames were at least 49.8 dB (mean 52.7 dB) from the GPU's. The driver itself
+never falls back silently.
+
+## Tests
+
+`npm test` (needs the Chrome and the wasm package above, and the native `flatshade` command, which it builds with
+cargo when `target/release/flatshade` is missing; `FLATSHADE_BIN` overrides):
+
+- look schema, PNG codec, the report document, the frame sample and the `reap` logic (no GPU: `npm run test:no-gpu`);
+- the GL id pass at 1x against `flatshade still --ids --samples 1` on three scenes, at least 99.5% equal pixels per
+  frame; text pixels and overlay-only stacks (see `test/support/agreement.mjs`) are left out and reported;
+- with the empty look, the interiors of opaque flat faces equal the CPU render's bytes exactly;
+- order independence over 60 frames with every pass on, and the count check above;
+- the cost of every pass on a 400-object 1920x1080 scene (`FLATSHADE_GL_FRAME_BUDGET_MS`, default 25);
+- the command line: hash lines, stills, exit codes;
+- the capture driver: output size and bytes against the player's own hashes, `--frames`, reloads, the sentinel,
+  a lost context, the GPU, timeout, invalid scene, closed output and SIGTERM failure modes with a check after every
+  test that no browser is left, `reap` with a stand-in process and after a SIGKILL, and `verify-order`.
+
+The GPU tests need a Mac with Metal. CI runs the no-GPU tests and the licence allow-list on Linux, and builds the wasm
+module and compares its geometry with the native build's digests (`crates/flatshade-wasm/tests/smoke.mjs`).
+
+## Licences
+
+Code: MIT OR Apache-2.0. Dependencies are pinned exactly: three.js (MIT), puppeteer-core and `@puppeteer/browsers`
+(Apache-2.0). `npm run licences` fails on any package outside a permissive allow-list.

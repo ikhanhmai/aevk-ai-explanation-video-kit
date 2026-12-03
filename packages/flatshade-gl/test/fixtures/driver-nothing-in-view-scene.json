@@ -1,0 +1,57 @@
+{
+ "format": "flatshade/0.1",
+ "meta": {
+  "width": 96,
+  "height": 64,
+  "duration": 0.4,
+  "fps": 30
+ },
+ "style": {
+  "background": "#10142e",
+  "outline": {
+   "color": "#0b0d22",
+   "px": 1.5
+  }
+ },
+ "camera": {
+  "fov": 30,
+  "position": [
+   0,
+   0,
+   30
+  ],
+  "target": [
+   0,
+   0,
+   0
+  ],
+  "near": 1,
+  "far": 200
+ },
+ "objects": [
+  {
+   "id": "far",
+   "type": "polygon",
+   "z": 0,
+   "profile": [
+    [
+     500,
+     500
+    ],
+    [
+     510,
+     500
+    ],
+    [
+     510,
+     510
+    ],
+    [
+     500,
+     510
+    ]
+   ],
+   "fill": "#ffd166"
+  }
+ ]
+}

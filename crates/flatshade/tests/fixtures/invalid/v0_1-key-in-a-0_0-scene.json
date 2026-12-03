@@ -1,0 +1,99 @@
+{
+  "format": "flatshade/0.0",
+  "meta": {
+    "width": 96,
+    "height": 128,
+    "duration": 2.0,
+    "fps": 30
+  },
+  "style": {
+    "background": "#10142e",
+    "outline": {
+      "color": "#0b0d22",
+      "px": 1.5
+    }
+  },
+  "camera": {
+    "fov": 30,
+    "position": [
+      0,
+      3,
+      30
+    ],
+    "target": [
+      0,
+      3,
+      0
+    ],
+    "near": 1,
+    "far": 200
+  },
+  "objects": [
+    {
+      "id": "ground",
+      "type": "prism",
+      "z": [
+        0,
+        -8
+      ],
+      "fill": "#2a3050",
+      "profile": [
+        [
+          -12,
+          -4
+        ],
+        [
+          12,
+          -4
+        ],
+        [
+          12,
+          0
+        ],
+        [
+          -12,
+          0
+        ]
+      ],
+      "emit": 0.5
+    },
+    {
+      "id": "term",
+      "type": "label",
+      "text": "Ab",
+      "pos": [
+        0.5,
+        0.15
+      ],
+      "font": {
+        "family": "Poppins",
+        "weight": 800,
+        "size": 14
+      },
+      "fill": "#ffffff",
+      "stroke": "#0b132b",
+      "strokePx": 1.5
+    }
+  ],
+  "timeline": [
+    {
+      "do": "pop-label",
+      "target": "term",
+      "at": 1.0,
+      "dur": 0.3
+    },
+    {
+      "do": "camera-move",
+      "to": {
+        "position": [
+          4,
+          4,
+          28
+        ]
+      },
+      "at": 1.0,
+      "dur": 0.8,
+      "ease": "inOutQuad"
+    }
+  ]
+}

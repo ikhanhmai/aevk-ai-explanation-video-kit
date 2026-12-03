@@ -1,0 +1,124 @@
+{
+ "format": "flatshade/0.1",
+ "meta": {
+  "width": 256,
+  "height": 256,
+  "duration": 10,
+  "fps": 30
+ },
+ "style": {
+  "background": "#10142e",
+  "outline": {
+   "color": "#0b0d22",
+   "px": 1.5
+  }
+ },
+ "camera": {
+  "fov": 30,
+  "position": [
+   0,
+   0,
+   30
+  ],
+  "target": [
+   0,
+   0,
+   0
+  ],
+  "near": 1,
+  "far": 200
+ },
+ "objects": [
+  {
+   "id": "sky",
+   "type": "polygon",
+   "z": -5,
+   "profile": [
+    [
+     -30,
+     -20
+    ],
+    [
+     30,
+     -20
+    ],
+    [
+     30,
+     20
+    ],
+    [
+     -30,
+     20
+    ]
+   ],
+   "fill": {
+    "linear": {
+     "from": [
+      0,
+      -10
+     ],
+     "to": [
+      0,
+      10
+     ]
+    },
+    "stops": [
+     [
+      0,
+      "#1d2b64"
+     ],
+     [
+      1,
+      "#f8b595"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "spin",
+   "type": "group",
+   "pivot": [
+    0,
+    0,
+    0
+   ]
+  },
+  {
+   "id": "plate",
+   "type": "polygon",
+   "z": 0,
+   "profile": [
+    [
+     1,
+     -2
+    ],
+    [
+     6,
+     -2
+    ],
+    [
+     6,
+     2
+    ],
+    [
+     1,
+     2
+    ]
+   ],
+   "fill": "#ffd166",
+   "parent": "spin"
+  }
+ ],
+ "timeline": [
+  {
+   "do": "tween",
+   "target": "spin",
+   "prop": "rotate",
+   "from": 0,
+   "to": 360,
+   "at": 0,
+   "dur": 2,
+   "ease": "linear"
+  }
+ ]
+}

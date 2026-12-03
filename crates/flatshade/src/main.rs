@@ -78,6 +78,12 @@ Writes one PNG per time. Times are seconds inside the scene.
                          Files in a directory are named still_<seconds>.png
                          with three decimals, so times must differ by at
                          least 0.001 s.
+  --ids <file.png>       Also write the entity-id buffer of the frame as a PNG
+                         (needs exactly one time), and beside it, with the
+                         extension .json, the table of what each value means.
+                         Up to 255 entities: an indexed 8-bit PNG, value 0 the
+                         background, value n the n-th entity of the table. More:
+                         a 16-bit grayscale PNG with the same values.
 ";
 
 const HELP_RENDER: &str = "\
@@ -428,6 +434,73 @@ fn png_bytes(frame: &Frame) -> Result<Vec<u8>, Failure> {
     Ok(out)
 }
 
+/// The entity-id buffer as a PNG, and the table that says what its values mean in the file beside it.
+///
+/// With up to 255 entities the PNG is indexed with 8 bits and a palette of distinct colours, so it
+/// can be looked at; with more it is 16-bit grayscale. Either way the pixel value is the id the
+/// `Frame` carries: 0 the background, `n` the n-th entity.
+fn write_ids(path: &Path, t: f64, frame: &Frame) -> Result<(), Failure> {
+    let failed = |e: png::EncodingError| Failure::Internal(format!("cannot encode a PNG: {e}"));
+    let indexed = frame.entities.len() <= 255;
+    let mut out = Vec::new();
+    let mut enc = png::Encoder::new(&mut out, frame.width, frame.height);
+    if indexed {
+        let mut palette = vec![0u8; 3];
+        for n in 1..=frame.entities.len() {
+            palette.extend(id_colour(n));
+        }
+        enc.set_color(png::ColorType::Indexed);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.set_palette(palette);
+    } else {
+        enc.set_color(png::ColorType::Grayscale);
+        enc.set_depth(png::BitDepth::Sixteen);
+    }
+    let mut writer = enc.write_header().map_err(failed)?;
+    if indexed {
+        let bytes: Vec<u8> = frame.ids.iter().map(|&id| id as u8).collect();
+        writer.write_image_data(&bytes).map_err(failed)?;
+    } else {
+        let bytes: Vec<u8> = frame.ids.iter().flat_map(|id| id.to_be_bytes()).collect();
+        writer.write_image_data(&bytes).map_err(failed)?;
+    }
+    writer.finish().map_err(failed)?;
+    write_atomic(path, &out)?;
+    let table = json!({
+        "encoding": if indexed { "indexed8" } else { "gray16" },
+        "width": frame.width,
+        "height": frame.height,
+        "t": round6(t),
+        "background": 0,
+        "entities": frame.entities.iter().enumerate().map(|(i, e)| json!({
+            "value": i + 1,
+            "id": e.id,
+            "kind": e.kind.name(),
+            "drawn": e.drawn,
+        })).collect::<Vec<_>>(),
+    });
+    let text = serde_json::to_string_pretty(&table)
+        .map_err(|e| Failure::Internal(format!("cannot write the id table: {e}")))?;
+    write_atomic(&path.with_extension("json"), format!("{text}\n").as_bytes())
+}
+
+/// A colour for entity `n` of the id picture: neighbours in the table are far apart in hue.
+fn id_colour(n: usize) -> [u8; 3] {
+    let hue = (n * 137 % 360) as f64 / 60.0;
+    let (s, v) = (0.7, [0.95, 0.75, 0.55][n % 3]);
+    let f = hue - hue.floor();
+    let (p, q, r) = (v * (1.0 - s), v * (1.0 - s * f), v * (1.0 - s * (1.0 - f)));
+    let (r, g, b) = match hue as usize % 6 {
+        0 => (v, r, p),
+        1 => (q, v, p),
+        2 => (p, v, r),
+        3 => (p, q, v),
+        4 => (r, p, v),
+        _ => (v, p, q),
+    };
+    [(r * 255.0) as u8, (g * 255.0) as u8, (b * 255.0) as u8]
+}
+
 /// Why nothing can be written at `path`, when the reason is its directory: it does not exist, or
 /// it is not a directory. Found before any frame is rendered.
 fn directory_problem(path: &Path) -> Option<String> {
@@ -497,7 +570,14 @@ fn cmd_validate(raw: &[String]) -> Result<Done, Failure> {
 }
 
 fn cmd_still(raw: &[String]) -> Result<Done, Failure> {
-    let args = Args::parse(raw, &[COMMON, RENDERING, &[("at", true), ("out", true)]])?;
+    let args = Args::parse(
+        raw,
+        &[
+            COMMON,
+            RENDERING,
+            &[("at", true), ("out", true), ("ids", true)],
+        ],
+    )?;
     let at = args
         .one("at")?
         .ok_or_else(|| usage("still needs --at <t[,t...]>"))?;
@@ -538,6 +618,22 @@ fn cmd_still(raw: &[String]) -> Result<Done, Failure> {
             )));
         }
     }
+    let ids_path = match args.one("ids")? {
+        None => None,
+        Some(p) if !p.to_ascii_lowercase().ends_with(".png") => {
+            return Err(usage("--ids names a .png file"));
+        }
+        Some(_) if times.len() != 1 => {
+            return Err(usage("--ids needs --at to give exactly one time"));
+        }
+        Some(p) => {
+            let path = PathBuf::from(p);
+            if let Some(problem) = directory_problem(&path) {
+                return Err(output(problem));
+            }
+            Some(path)
+        }
+    };
     if single {
         if let Some(problem) = directory_problem(&out_path) {
             return Err(output(problem));
@@ -557,6 +653,9 @@ fn cmd_still(raw: &[String]) -> Result<Done, Failure> {
             out_path.join(name)
         };
         write_atomic(&path, &png_bytes(&frame)?)?;
+        if let Some(ids) = &ids_path {
+            write_ids(ids, t, &frame)?;
+        }
         let sha = hex(&Sha256::digest(&frame.rgba));
         text += &format!(
             "{}  t={t}  {}x{}  sha256 {sha}\n",

@@ -1,0 +1,11 @@
+{
+  "format": "look-gl/0.1",
+  "ssaa": 2,
+  "outline": {},
+  "bloom": { "threshold": 0.05, "strength": 0.9, "radius": 0.6, "levels": 5 },
+  "haze": { "colour": "#8f7bbf", "near": 24, "far": 70, "strength": 0.45 },
+  "key": { "direction": [-1, -0.6], "strength": 0.12 },
+  "grade": { "curve": [[0, 0], [0.25, 0.2], [0.75, 0.8], [1, 1]], "saturation": 1.15 },
+  "vignette": { "strength": 0.35, "radius": 0.5, "softness": 0.6 },
+  "grain": { "amount": 0.03, "seed": 7 }
+}

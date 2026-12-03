@@ -1,0 +1,126 @@
+{
+  "format": "flatshade/0.1",
+  "meta": {
+    "width": 64,
+    "height": 64,
+    "duration": 2.0,
+    "fps": 30
+  },
+  "style": {
+    "background": "#10142e",
+    "outline": {
+      "color": "#0b0d22",
+      "px": 1.5
+    }
+  },
+  "camera": {
+    "fov": 30,
+    "position": [
+      0,
+      0,
+      30
+    ],
+    "target": [
+      0,
+      0,
+      0
+    ],
+    "near": 1,
+    "far": 200
+  },
+  "objects": [
+    {
+      "id": "gone",
+      "type": "group",
+      "pivot": [
+        0,
+        0,
+        0
+      ],
+      "scale": 0
+    },
+    {
+      "id": "shown",
+      "type": "group",
+      "pivot": [
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "id": "lost",
+      "type": "polygon",
+      "z": 0,
+      "profile": [
+        [
+          1,
+          1
+        ],
+        [
+          3,
+          1
+        ],
+        [
+          3,
+          3
+        ],
+        [
+          1,
+          3
+        ]
+      ],
+      "fill": "#c9ced6",
+      "parent": "gone"
+    },
+    {
+      "id": "kept",
+      "type": "polygon",
+      "z": 0,
+      "profile": [
+        [
+          -3,
+          1
+        ],
+        [
+          -1,
+          1
+        ],
+        [
+          -1,
+          3
+        ],
+        [
+          -3,
+          3
+        ]
+      ],
+      "fill": "#ffd166",
+      "parent": "shown"
+    },
+    {
+      "id": "ground",
+      "type": "polygon",
+      "z": -1,
+      "profile": [
+        [
+          -5,
+          -4
+        ],
+        [
+          5,
+          -4
+        ],
+        [
+          5,
+          -2
+        ],
+        [
+          -5,
+          -2
+        ]
+      ],
+      "fill": "#2a3050"
+    }
+  ]
+}

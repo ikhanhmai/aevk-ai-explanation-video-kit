@@ -625,6 +625,7 @@ mod tests {
             layer: 0,
             outline: true,
             opacity: 1.0,
+            look: Default::default(),
         };
         assert!(arrow(&a).is_some());
         assert!(arrow(&Arrow {
