@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { validateLook, LookError, LOOK_FORMAT } from "../src/look-schema-validate.js";
+import { validateLook, gridProblems, LookError, LOOK_FORMAT, LOOK_FORMAT_GRID } from "../src/look-schema-validate.js";
 
 const problemsOf = (look) => {
   try {
@@ -40,6 +40,7 @@ test("a wrong format, a bad colour and out-of-range numbers are all reported at 
   });
   const pointers = p.map((x) => x.pointer).sort();
   assert.deepEqual(pointers, ["/bloom/levels", "/format", "/haze/colour", "/haze/far", "/ssaa", "/vignette/strength"].sort());
+  assert.match(p.find((x) => x.pointer === "/format").message, /look-gl\/0\.1" or "look-gl\/0\.2/);
 });
 
 test("required keys are named when missing", () => {
@@ -57,4 +58,46 @@ test("a grade curve needs increasing x values inside 0 to 1", () => {
 test("a value that is not an object is refused", () => {
   assert.equal(problemsOf(null)[0].pointer, "");
   assert.equal(problemsOf({ format: LOOK_FORMAT, outline: 3 })[0].pointer, "/outline");
+});
+
+test("look-gl/0.2: a grid draws one sample per pixel and snaps groups by default", () => {
+  const look = validateLook({ format: LOOK_FORMAT_GRID, grid: { scale: 3 } });
+  assert.deepEqual(look.grid, { scale: 3, snap: "group" });
+  assert.equal(look.ssaa, 1);
+  assert.equal(validateLook({ format: LOOK_FORMAT_GRID, ssaa: 1, grid: { scale: 4, snap: "object" } }).grid.snap, "object");
+  assert.equal(validateLook({ format: LOOK_FORMAT_GRID }).grid, null, "0.2 without a grid is the 0.1 render");
+  assert.equal(validateLook({ format: LOOK_FORMAT_GRID }).ssaa, 2);
+});
+
+test("look-gl/0.2: a grid scale outside 2 to 8, a fraction, a bad snap and supersampling are refused", () => {
+  for (const scale of [1, 9, 2.5, "3"]) {
+    assert.deepEqual(problemsOf({ format: LOOK_FORMAT_GRID, grid: { scale } }).map((p) => p.pointer), ["/grid/scale"], String(scale));
+  }
+  assert.deepEqual(problemsOf({ format: LOOK_FORMAT_GRID, grid: {} }).map((p) => p.pointer), ["/grid/scale"]);
+  assert.deepEqual(problemsOf({ format: LOOK_FORMAT_GRID, grid: { scale: 3, snap: "pixel" } }).map((p) => p.pointer), ["/grid/snap"]);
+  assert.deepEqual(problemsOf({ format: LOOK_FORMAT_GRID, ssaa: 2, grid: { scale: 3 } }).map((p) => p.pointer), ["/ssaa"]);
+});
+
+test("look-gl/0.2: grain and vignette may run after the upscale, only with a grid", () => {
+  const look = validateLook({ format: LOOK_FORMAT_GRID, grid: { scale: 4 }, grain: { after_upscale: true }, vignette: {} });
+  assert.equal(look.grain.after_upscale, true);
+  assert.equal(look.vignette.after_upscale, false);
+  assert.deepEqual(problemsOf({ format: LOOK_FORMAT_GRID, vignette: { after_upscale: true } }).map((p) => p.pointer), ["/vignette/after_upscale"]);
+  assert.deepEqual(problemsOf({ format: LOOK_FORMAT_GRID, grid: { scale: 4 }, grain: { after_upscale: 1 } }).map((p) => p.pointer), ["/grain/after_upscale"]);
+});
+
+test("look-gl/0.1 refuses the grid keys, so an old look cannot drift into new meaning", () => {
+  const p = problemsOf({ format: LOOK_FORMAT, grid: { scale: 3 }, grain: { after_upscale: true } });
+  assert.deepEqual(p.map((x) => x.pointer).sort(), ["/grain/after_upscale", "/grid"]);
+  assert.match(p.find((x) => x.pointer === "/grid").message, /needs "look-gl\/0\.2"/);
+});
+
+test("the grid scale must divide the frame size", () => {
+  const three = validateLook({ format: LOOK_FORMAT_GRID, grid: { scale: 3 } });
+  const four = validateLook({ format: LOOK_FORMAT_GRID, grid: { scale: 4 } });
+  assert.deepEqual(gridProblems(three, 1920, 1080), []);
+  assert.deepEqual(gridProblems(four, 1920, 1080), []);
+  assert.deepEqual(gridProblems(four, 1080, 1920), []);
+  assert.deepEqual(gridProblems(three, 640, 360).map((p) => p.pointer), ["/grid/scale"]);
+  assert.deepEqual(gridProblems(validateLook({ format: LOOK_FORMAT }), 641, 359), []);
 });

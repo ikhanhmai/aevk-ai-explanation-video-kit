@@ -1,11 +1,19 @@
-// Strict validation of a look-gl/0.1 file. Pure functions with no Node or browser APIs, so the CLI
-// and the page run the same code.
+// Strict validation of a look-gl/0.1 or look-gl/0.2 file. Pure functions with no Node or browser
+// APIs, so the CLI and the page run the same code.
 //
 // A look says which shader passes run and with what numbers. Every key is optional; a pass whose key
 // is absent is off, and a look with nothing but `format` renders the plain scene. Unknown keys, bad
 // colours and out-of-range numbers are errors that name the JSON pointer of the key.
+//
+// look-gl/0.2 is 0.1 plus optional keys for a coarse pixel grid: `grid`, and `after_upscale` in
+// `grain` and `vignette`. A 0.1 look renders as before, and those keys in a look that says 0.1 are
+// refused, as flatshade does for a scene: an old file cannot drift into new meaning.
 
+/** The plain look's format; a look with only this is the plain render. */
 export const LOOK_FORMAT = "look-gl/0.1";
+/** The format that adds the pixel grid keys. */
+export const LOOK_FORMAT_GRID = "look-gl/0.2";
+export const LOOK_FORMATS = [LOOK_FORMAT, LOOK_FORMAT_GRID];
 
 /** Thrown by validateLook; `problems` is a list of { pointer, message }. */
 export class LookError extends Error {
@@ -22,7 +30,9 @@ const HEX = /^#[0-9a-fA-F]{6}$/;
 const num = (min, max, dflt, extra = {}) => ({ kind: "number", min, max, dflt, ...extra });
 const int = (min, max, dflt) => ({ kind: "integer", min, max, dflt });
 
-const SECTIONS = {
+const flag = (dflt) => ({ kind: "boolean", dflt });
+
+const SECTIONS_0_1 = {
   outline: {
     colour: { kind: "colour", dflt: null },
     px: num(0.5, 8, null),
@@ -59,6 +69,17 @@ const SECTIONS = {
   },
 };
 
+/** look-gl/0.2: every 0.1 section, the grid, and grain and vignette that may run after the upscale. */
+const SECTIONS_0_2 = {
+  ...SECTIONS_0_1,
+  grain: { ...SECTIONS_0_1.grain, after_upscale: flag(false) },
+  vignette: { ...SECTIONS_0_1.vignette, after_upscale: flag(false) },
+  grid: {
+    scale: { ...int(2, 8, undefined), required: true },
+    snap: { kind: "enum", values: ["off", "group", "object"], dflt: "group" },
+  },
+};
+
 function checkField(spec, value, pointer, problems) {
   const bad = (message) => {
     problems.push({ pointer, message });
@@ -75,6 +96,12 @@ function checkField(spec, value, pointer, problems) {
       }
       return value;
     }
+    case "boolean":
+      if (typeof value !== "boolean") return bad(`expected true or false, found ${JSON.stringify(value)}`);
+      return value;
+    case "enum":
+      if (!spec.values.includes(value)) return bad(`expected one of ${spec.values.map((v) => JSON.stringify(v)).join(", ")}, found ${JSON.stringify(value)}`);
+      return value;
     case "colour":
       if (typeof value !== "string" || !HEX.test(value)) return bad(`expected a colour like "#1a2b3c", found ${JSON.stringify(value)}`);
       return value.toLowerCase();
@@ -110,25 +137,34 @@ function isPlainObject(v) {
  * Checks a parsed look and returns it with every default filled in. A section that is absent
  * stays `null` (the pass is off); a section that is present, even `{}`, is on.
  * Throws LookError listing every problem found.
+ *
+ * With `grid` the scene is drawn at the frame size divided by `grid.scale`, one sample per pixel,
+ * so `ssaa` must be absent or 1 (it is then 1). Whether the scale divides the frame is checked when
+ * the frame size is known (`gridProblems`).
  */
 export function validateLook(look) {
   const problems = [];
-  const out = { format: LOOK_FORMAT, ssaa: 2 };
   if (!isPlainObject(look)) throw new LookError([{ pointer: "", message: "a look is a JSON object" }]);
+  const format = LOOK_FORMATS.includes(look.format) ? look.format : LOOK_FORMAT;
+  const sections = format === LOOK_FORMAT_GRID ? SECTIONS_0_2 : SECTIONS_0_1;
+  const out = { format, ssaa: 2, grid: null };
 
-  const known = new Set(["format", "ssaa", ...Object.keys(SECTIONS)]);
+  const known = new Set(["format", "ssaa", ...Object.keys(sections)]);
   for (const key of Object.keys(look)) {
-    if (!known.has(key)) problems.push({ pointer: `/${key}`, message: `unknown key; allowed: ${[...known].join(", ")}` });
+    if (!known.has(key)) {
+      const hint = key in SECTIONS_0_2 ? ` (${key} needs "${LOOK_FORMAT_GRID}")` : "";
+      problems.push({ pointer: `/${key}`, message: `unknown key${hint}; allowed: ${[...known].join(", ")}` });
+    }
   }
-  if (look.format !== LOOK_FORMAT) {
-    problems.push({ pointer: "/format", message: `expected "${LOOK_FORMAT}", found ${JSON.stringify(look.format)}` });
+  if (!LOOK_FORMATS.includes(look.format)) {
+    problems.push({ pointer: "/format", message: `expected ${LOOK_FORMATS.map((f) => `"${f}"`).join(" or ")}, found ${JSON.stringify(look.format)}` });
   }
   if ("ssaa" in look) {
     const v = checkField(int(1, 4, 2), look.ssaa, "/ssaa", problems);
     if (v !== undefined) out.ssaa = v;
   }
 
-  for (const [name, fields] of Object.entries(SECTIONS)) {
+  for (const [name, fields] of Object.entries(sections)) {
     if (!(name in look)) {
       out[name] = null;
       continue;
@@ -159,6 +195,24 @@ export function validateLook(look) {
   if (out.haze && typeof out.haze.far === "number" && out.haze.far <= out.haze.near) {
     problems.push({ pointer: "/haze/far", message: `must be above near (${out.haze.near})` });
   }
+  if (out.grid) {
+    if ("ssaa" in look && look.ssaa !== 1) problems.push({ pointer: "/ssaa", message: "must be 1 or absent with grid: the grid draws one sample per pixel" });
+    out.ssaa = 1;
+  }
+  for (const name of ["grain", "vignette"]) {
+    if (out[name]?.after_upscale && !out.grid) problems.push({ pointer: `/${name}/after_upscale`, message: "only with grid" });
+  }
   if (problems.length) throw new LookError(problems);
   return out;
+}
+
+/**
+ * The problems of a valid look's grid at an output frame size: the scale must divide both sides.
+ * An empty list when the look has no grid.
+ */
+export function gridProblems(look, width, height) {
+  if (!look.grid) return [];
+  const n = look.grid.scale;
+  if (width % n === 0 && height % n === 0) return [];
+  return [{ pointer: "/grid/scale", message: `${n} does not divide the frame size ${width}x${height}` }];
 }
