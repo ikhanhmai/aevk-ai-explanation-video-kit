@@ -258,3 +258,60 @@ fn the_tables_document_reads_back() {
     assert_eq!(doc["paints"][1]["kind"], "radial");
     assert_eq!(doc["paints"][0]["stops"][1][1], "#7b4397");
 }
+
+/// A scene with a moving group of two objects, a nested group, a free object and a label, under
+/// a camera that pans.
+const ANCHOR_SCENE: &str = r##"{
+  "format": "flatshade/0.1",
+  "meta": { "width": 320, "height": 180, "duration": 2, "fps": 30 },
+  "style": { "background": "#000000", "outline": { "color": "#111111", "px": 1 } },
+  "camera": { "fov": 40, "position": [0, 0, 30], "target": [0, 0, 0] },
+  "objects": [
+    { "id": "fish", "type": "group", "pivot": [1, 1, 0] },
+    { "id": "tail", "type": "group", "pivot": [-2, 0, 0], "parent": "fish" },
+    { "id": "body", "type": "polygon", "z": 0, "parent": "fish",
+      "profile": [[-1, -1], [2, -1], [2, 1], [-1, 1]], "fill": "#ff0000" },
+    { "id": "fin", "type": "polygon", "z": 0, "parent": "tail",
+      "profile": [[-3, -1], [-2, -1], [-2, 1]], "fill": "#00ff00" },
+    { "id": "rock", "type": "polygon", "z": -4,
+      "profile": [[-6, -6], [-4, -6], [-4, -4]], "fill": "#0000ff" },
+    { "id": "name", "type": "label", "text": "fish", "pos": [0.5, 0.1],
+      "font": { "family": "Poppins", "weight": 800, "size": 20 },
+      "fill": "#ffffff", "stroke": "#000000", "strokePx": 2 }
+  ],
+  "timeline": [
+    { "do": "camera-move", "at": 0, "dur": 2, "to": { "position": [3, 0, 30], "target": [3, 0, 0] } },
+    { "do": "tween", "target": "fish", "prop": "translate", "to": [5, 2, 0], "at": 0, "dur": 2 },
+    { "do": "tween", "target": "fish", "prop": "rotate", "to": 30, "at": 0, "dur": 2 },
+    { "do": "tween", "target": "tail", "prop": "rotate", "to": 40, "at": 0, "dur": 2 }
+  ]
+}"##;
+
+#[test]
+fn every_object_of_a_group_carries_the_same_anchor_and_a_free_object_its_depth() {
+    let scene = parse(ANCHOR_SCENE);
+    for t in [0.0, 0.7, 1.3, 2.0] {
+        let g = export(&scene, t);
+        assert_eq!(g.anchors.len(), g.entities.len());
+        let id = |name: &str| g.entities.iter().position(|e| e.id == name).unwrap();
+        let (body, fin, rock, label) = (id("body"), id("fin"), id("rock"), id("name"));
+        // the nested group's object follows the outermost group's pivot, like the body
+        assert_eq!(g.anchors[body], g.anchors[fin], "t={t}");
+        assert!(g.anchors[body].is_some());
+        assert!(g.anchors[rock].is_some());
+        assert_eq!(g.anchors[label], None);
+    }
+    // the free object's anchor moves with the camera pan, the group's with the group as well
+    let (a, b) = (export(&scene, 0.0), export(&scene, 2.0));
+    let rock = a.entities.iter().position(|e| e.id == "rock").unwrap();
+    let body = a.entities.iter().position(|e| e.id == "body").unwrap();
+    let dx = |i: usize| b.anchors[i].unwrap()[0] - a.anchors[i].unwrap()[0];
+    assert!(dx(rock) < -1.0, "the pan moves the rock left: {}", dx(rock));
+    assert!(
+        dx(body) > 1.0,
+        "the fish swims right faster than the pan: {}",
+        dx(body)
+    );
+    // the anchors are not in the tables document, so the geometry digests keep their bytes
+    assert!(a.tables_json()["entities"][0].get("anchor").is_none());
+}

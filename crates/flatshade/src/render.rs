@@ -153,6 +153,9 @@ pub struct Renderer {
     pub(crate) exported: Vec<ExportTri>,
     /// The palette index of the first face of each object, in file order.
     pub(crate) face0: Vec<u32>,
+    /// Per object, in file order, the screen point its rigid motion carries: filled only when
+    /// `capture` is set (see `FrameGeometry::anchors`).
+    pub(crate) anchors: Vec<Option<[f64; 2]>>,
 }
 
 /// One vertex of an exported triangle: screen x and y in pixels, NDC depth with the layer bias
@@ -290,6 +293,7 @@ impl Renderer {
             capture: false,
             exported: Vec::new(),
             face0: Vec::new(),
+            anchors: Vec::new(),
         }
     }
 
@@ -507,6 +511,27 @@ impl Renderer {
                 owns: true,
                 ..Extra::default()
             });
+        }
+
+        // The anchor of each object: the screen point that moves with it when its outermost group
+        // or the camera moves it, so a renderer on a coarse pixel grid can shift the whole object
+        // by one whole-pixel offset. A grouped object carries its outermost group's pivot; any
+        // other object the point of the world origin on its own depth (z of its first vertex).
+        self.anchors.clear();
+        if capture {
+            for (ei, b) in built.iter().enumerate() {
+                let world = scene.root_group_anchor(ei, ev).or_else(|| {
+                    let tri = b.mesh.as_ref()?.tris.first()?;
+                    Some([0.0, 0.0, tri.p[0][2]])
+                });
+                let anchor = world
+                    .map(to_cam)
+                    .filter(|c| c.w >= near)
+                    .map(to_screen)
+                    .filter(|s| s[0].is_finite() && s[1].is_finite())
+                    .map(|s| [s[0], s[1]]);
+                self.anchors.push(anchor);
+            }
         }
 
         let scr = &mut self.scr;

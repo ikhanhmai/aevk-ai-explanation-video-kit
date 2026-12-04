@@ -641,6 +641,8 @@ pub(crate) struct Evaluated<'a> {
     pub shapes: Vec<Cow<'a, Shape>>,
     /// For each object of `shapes`, where its groups put it. `None`: no group, nothing moves.
     pub xf: Vec<Option<Xf>>,
+    /// For each group of the scene, where it and its parents put what follows it.
+    pub group_xf: Vec<Xf>,
     pub cam_pos: [f64; 3],
     pub cam_target: [f64; 3],
     pub cam_fov: f64,
@@ -781,6 +783,21 @@ impl Scene {
         }
     }
 
+    /// The pivot of object `index`'s outermost group, where that group puts it at the time of
+    /// `ev`: the one point that every object of the group carries along. `None` for an object
+    /// that follows no group.
+    pub(crate) fn root_group_anchor(&self, index: usize, ev: &Evaluated) -> Option<[f64; 3]> {
+        let mut root = self.objects.get(index)?.parent?;
+        // loading rejects cycles and nesting deeper than 4; the bound keeps this total
+        for _ in 0..MAX_GROUP_DEPTH {
+            match self.groups[root].parent {
+                Some(p) => root = p,
+                None => break,
+            }
+        }
+        Some(ev.group_xf[root].apply(self.groups[root].group.pivot))
+    }
+
     /// Where each group puts what follows it at time `t`, with its parents applied.
     fn group_transforms(&self, t: f64) -> Vec<Xf> {
         let local: Vec<Xf> = self
@@ -824,6 +841,7 @@ impl Scene {
             .iter()
             .map(|o| o.parent.map(|g| world[g]))
             .collect();
+        let group_xf = world;
         let shapes = self
             .objects
             .iter()
@@ -853,6 +871,7 @@ impl Scene {
         Evaluated {
             shapes,
             xf,
+            group_xf,
             cam_pos,
             cam_target,
             // an overshooting easing must not push the field of view out of range

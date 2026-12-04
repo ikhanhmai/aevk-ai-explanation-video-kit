@@ -16,7 +16,8 @@
 //! - [`SceneHandle::triangle_faces`]: `u32`, the face of each triangle;
 //! - [`SceneHandle::face_words`]: `u32`, five per face (entity, `0xRRGGBB`, alpha 0 to 256,
 //!   flags, paint plus one), indexed by face;
-//! - [`SceneHandle::tables_json`]: the frame facts, entities and paints as JSON.
+//! - [`SceneHandle::tables_json`]: the frame facts, entities and paints as JSON;
+//! - [`SceneHandle::anchors`]: `f32`, two per entity, the screen point its rigid motion carries.
 #![warn(missing_docs)]
 
 use flatshade::{
@@ -135,5 +136,15 @@ impl SceneHandle {
     /// The frame facts, entities and paints of the last frame, as JSON text.
     pub fn tables_json(&self) -> String {
         self.geometry.tables_json().to_string()
+    }
+
+    /// The anchor of each entity of the last frame, `x y` in pixels per entity (see
+    /// [`flatshade::FrameGeometry::anchors`]); both are NaN for an entity without one.
+    pub fn anchors(&self) -> Vec<f32> {
+        self.geometry
+            .anchors
+            .iter()
+            .flat_map(|a| a.map_or([f32::NAN; 2], |[x, y]| [x as f32, y as f32]))
+            .collect()
     }
 }
