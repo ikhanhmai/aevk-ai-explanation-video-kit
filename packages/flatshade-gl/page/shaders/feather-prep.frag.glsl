@@ -2,7 +2,8 @@
 // supersampled frame, as the average over each output pixel's samples:
 //   0: colour times coverage, and coverage, where coverage is the share of samples whose visible
 //      object has soft above 0;
-//   1: sigma times coverage, and view distance times coverage. sigma is soft / 4, in output pixels.
+//   1: sigma times coverage, and view distance times coverage. sigma is soft / 4, in output pixels
+//      (in art pixels on a pixel grid, PIXEL_GRID defined).
 uniform sampler2D tColour;
 uniform sampler2D tId;
 uniform sampler2D tAux;
@@ -27,7 +28,11 @@ void main() {
       float soft = entity > 0 ? texelFetch(tEntities, texelOf((entity - 1) * 2), 0).y : 0.0;
       if (soft > 0.0) {
         colour += texelFetch(tColour, q, 0).rgb;
+#ifdef PIXEL_GRID
+        sigma += soft * 0.25 / float(PIXEL_GRID);
+#else
         sigma += soft * 0.25;
+#endif
         dist += texelFetch(tAux, q, 0).x;
         cover += 1.0;
       }

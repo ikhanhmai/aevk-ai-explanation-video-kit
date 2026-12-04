@@ -12,13 +12,19 @@
 //   4 bloom     the emit mask, a fixed mip chain
 //   5 grade     bloom added, key light, saturation, curve, vignette
 //   6 resolve   box filter to the output size, then grain, to the canvas
+//
+// With a `grid` (look-gl/0.2) every pass above runs on a pixel grid of the output size divided by
+// the grid scale, at one sample per pixel, and the last pass, present, shows it by nearest
+// neighbour at exactly that scale (grain and vignette there too when the look asks for them after
+// the upscale). The grid passes are compiled with PIXEL_GRID defined; without a grid the shader
+// sources, and so the bytes of a frame, are those of a look without the grid keys.
 import * as THREE from "three";
 import { SceneGeometryBuffers } from "./scene-geometry-buffers.js";
 
 const SHADER_FILES = [
   "common", "fullscreen.vert", "scene.vert", "scene.frag", "outline-mask.frag", "outline-draw.frag",
   "feather-prep.frag", "feather-blur.frag", "feather-composite.frag", "haze.frag",
-  "bloom-bright.frag", "bloom-down.frag", "bloom-up.frag", "grade.frag", "resolve.frag",
+  "bloom-bright.frag", "bloom-down.frag", "bloom-up.frag", "grade.frag", "resolve.frag", "grid-present.frag",
 ];
 
 /** Fetches the GLSL sources next to the page. */
@@ -87,10 +93,16 @@ function curveTable(points) {
  */
 export function buildPassGraph({ renderer, look, shaders, width, height, hasSoft }) {
   const gl = renderer.getContext();
-  const ssaa = look.ssaa;
-  const sw = width * ssaa;
-  const sh = height * ssaa;
+  const grid = look.grid;
+  // n output pixels to an art pixel; iw x ih is the size every pass works at before the last one
+  const n = grid ? grid.scale : 1;
+  const iw = width / n;
+  const ih = height / n;
+  const ssaa = look.ssaa; // 1 with a grid
+  const sw = iw * ssaa;
+  const sh = ih * ssaa;
   const buffers = new SceneGeometryBuffers(look);
+  const gridDefines = grid ? { PIXEL_GRID: n } : {};
   const camera = new THREE.Camera();
 
   // ---- materials
@@ -146,7 +158,7 @@ export function buildPassGraph({ renderer, look, shaders, width, height, hasSoft
     renderer.setRenderTarget(target);
     renderer.render(fsScene, camera);
   };
-  const post = (frag, uniforms) => material("fullscreen.vert", frag, uniforms);
+  const post = (frag, uniforms, defines = {}) => material("fullscreen.vert", frag, uniforms, { defines });
 
   // ---- render targets
   const F = sceneTarget(sw, sh);
@@ -157,24 +169,24 @@ export function buildPassGraph({ renderer, look, shaders, width, height, hasSoft
   if (mask) mask.textures[1].type = THREE.HalfFloatType;
   const behindScene = hasSoft ? sceneTarget(sw, sh) : null;
   if (hasSoft) pool.push(colourTarget(sw, sh));
-  const softA = hasSoft ? colourTarget(width, height, LINEAR, 2) : null;
-  const softB = hasSoft ? colourTarget(width, height, NEAREST, 2) : null;
+  const softA = hasSoft ? colourTarget(iw, ih, LINEAR, 2) : null;
+  const softB = hasSoft ? colourTarget(iw, ih, NEAREST, 2) : null;
   const freeTarget = (...busy) => pool.find((rt) => !busy.includes(rt));
 
   // ---- passes
   const outlineMask = needsOutline ? post("outline-mask.frag", {
     tId: tex(), tDepth: tex(), tAux: tex(), tFaces: tex(buffers.faceTex), tEntities: tex(buffers.entityTex), uSize: { value: v2(sw, sh) },
-  }) : null;
+  }, gridDefines) : null;
   const outlineDraw = needsOutline ? post("outline-draw.frag", {
     tColour: tex(), tMask: tex(), tNear: tex(), tEntities: tex(buffers.entityTex), uSize: { value: v2(sw, sh) },
     uRadius: { value: 1 }, uSsaa: { value: ssaa },
-  }) : null;
+  }, gridDefines) : null;
 
   const featherPrep = hasSoft ? post("feather-prep.frag", {
     tColour: tex(), tId: tex(), tAux: tex(), tFaces: tex(buffers.faceTex), tEntities: tex(buffers.entityTex), uSsaa: { value: ssaa },
-  }) : null;
+  }, gridDefines) : null;
   const featherBlur = hasSoft ? post("feather-blur.frag", {
-    tColour: tex(), tShape: tex(), uDir: { value: v2(1, 0) }, uSize: { value: v2(width, height) }, uRadius: { value: 1 },
+    tColour: tex(), tShape: tex(), uDir: { value: v2(1, 0) }, uSize: { value: v2(iw, ih) }, uRadius: { value: 1 },
   }) : null;
   const featherComposite = hasSoft ? post("feather-composite.frag", {
     tBehind: tex(), tBehindAux: tex(), tColour: tex(), tShape: tex(), uSize: { value: v2(sw, sh) },
@@ -191,7 +203,7 @@ export function buildPassGraph({ renderer, look, shaders, width, height, hasSoft
     const levels = look.bloom.levels;
     const sizes = [];
     for (let i = 0; i < levels; i++) {
-      sizes.push([Math.max(1, Math.ceil(width / 2 ** (i + 1))), Math.max(1, Math.ceil(height / 2 ** (i + 1)))]);
+      sizes.push([Math.max(1, Math.ceil(iw / 2 ** (i + 1))), Math.max(1, Math.ceil(ih / 2 ** (i + 1)))]);
     }
     bloom = {
       sizes,
@@ -207,7 +219,12 @@ export function buildPassGraph({ renderer, look, shaders, width, height, hasSoft
     };
   }
 
-  const gradeOn = Boolean(look.bloom || look.key || look.grade || look.vignette);
+  // With a grid, grain and vignette run at the grid size unless the look puts them after the upscale.
+  const vignetteAfter = Boolean(grid && look.vignette?.after_upscale);
+  const grainAfter = Boolean(grid && look.grain?.after_upscale);
+  const vignetteInGrade = look.vignette && !vignetteAfter;
+  const vignetteUniform = (v) => (v ? new THREE.Vector3(v.strength, v.radius, v.softness) : new THREE.Vector3(0, 1, 1));
+  const gradeOn = Boolean(look.bloom || look.key || look.grade || vignetteInGrade);
   let gradePass = null;
   if (gradeOn) {
     const key = look.key;
@@ -220,14 +237,20 @@ export function buildPassGraph({ renderer, look, shaders, width, height, hasSoft
       uSaturation: { value: look.grade ? look.grade.saturation : 1 },
       uUseCurve: { value: look.grade?.curve ? 1 : 0 },
       uCurve: { value: curve },
-      uVignette: { value: look.vignette ? new THREE.Vector3(look.vignette.strength, look.vignette.radius, look.vignette.softness) : new THREE.Vector3(0, 1, 1) },
+      uVignette: { value: vignetteUniform(vignetteInGrade ? look.vignette : null) },
     });
   }
 
-  const resolvePass = post("resolve.frag", {
-    tColour: tex(), uSsaa: { value: ssaa }, uFrame: { value: 0 }, uSeed: { value: look.grain ? look.grain.seed : 0 },
-    uGrain: { value: look.grain ? look.grain.amount : 0 },
+  const grainUniforms = () => ({
+    uFrame: { value: 0 }, uSeed: { value: look.grain ? look.grain.seed : 0 }, uGrain: { value: look.grain ? look.grain.amount : 0 },
   });
+  // The last pass: the box filter of the supersampling, or the nearest-neighbour upscale of the grid.
+  const resolvePass = grid
+    ? post("grid-present.frag", {
+      tColour: tex(), ...grainUniforms(), uGrainAfter: { value: grainAfter ? 1 : 0 },
+      uVignette: { value: vignetteUniform(vignetteAfter ? look.vignette : null) }, uSize: { value: v2(width, height) },
+    }, gridDefines)
+    : post("resolve.frag", { tColour: tex(), uSsaa: { value: ssaa }, ...grainUniforms() });
 
   // ---- drawing
   /** Clears the four attachments and the depth of a scene target. */
@@ -283,7 +306,8 @@ export function buildPassGraph({ renderer, look, shaders, width, height, hasSoft
       behind = behindScene.textures[0];
     }
     if (needsOutline && fr.maxOutlinePx > 0) {
-      const radius = Math.ceil(0.5 * fr.maxOutlinePx * ssaa) + 1;
+      // on the grid a line is a whole number of art pixels, at least one, reaching W - 1/2 from its mark
+      const radius = grid ? Math.max(1, Math.round(fr.maxOutlinePx / n)) : Math.ceil(0.5 * fr.maxOutlinePx * ssaa) + 1;
       colourTarget_ = outlineOf(F, colour, [], radius);
       colour = colourTarget_.texture;
       if (softOn) {
@@ -296,7 +320,7 @@ export function buildPassGraph({ renderer, look, shaders, width, height, hasSoft
       featherPrep.uniforms.tId.value = F.textures[2];
       featherPrep.uniforms.tAux.value = F.textures[3];
       fullscreen(featherPrep, softA);
-      const radius = Math.max(1, Math.ceil(0.75 * fr.maxSoftPx));
+      const radius = Math.max(1, Math.ceil(0.75 * fr.maxSoftPx / n));
       featherBlur.uniforms.uRadius.value = radius;
       featherBlur.uniforms.uDir.value.set(1, 0);
       featherBlur.uniforms.tColour.value = softA.textures[0];
@@ -358,19 +382,22 @@ export function buildPassGraph({ renderer, look, shaders, width, height, hasSoft
     return fr;
   }
 
-  /** The entity number of every output pixel (top row first) from the last drawn frame's id pass. */
+  /**
+   * The entity number of every pixel (top row first) from the last drawn frame's id pass: one per
+   * output pixel, or one per art pixel (`idSize`) with a grid.
+   */
   function readEntityIds() {
     const raw = new Uint8Array(sw * sh * 4);
     renderer.readRenderTargetPixels(F, 0, 0, sw, sh, raw, undefined, 2);
     const faceWords = buffers.lastFaceWords;
     const entityOfFace = (f) => (f * 5 < faceWords.length ? faceWords[f * 5] : 0);
-    const out = new Uint16Array(width * height);
+    const out = new Uint16Array(iw * ih);
     const pick = ssaa >> 1;
-    for (let y = 0; y < height; y++) {
+    for (let y = 0; y < ih; y++) {
       const row = sh - 1 - (y * ssaa + pick);
-      for (let x = 0; x < width; x++) {
+      for (let x = 0; x < iw; x++) {
         const o = (row * sw + x * ssaa + pick) * 4;
-        out[y * width + x] = entityOfFace(raw[o] | (raw[o + 1] << 8) | (raw[o + 2] << 16));
+        out[y * iw + x] = entityOfFace(raw[o] | (raw[o + 1] << 8) | (raw[o + 2] << 16));
       }
     }
     return out;
@@ -382,5 +409,9 @@ export function buildPassGraph({ renderer, look, shaders, width, height, hasSoft
     if (bloom) for (const rt of [...bloom.down, ...bloom.up]) rt.dispose();
   }
 
-  return { render, readEntityIds, dispose, buffers, passes: { outline: needsOutline, soft: hasSoft, haze: Boolean(hazePass), bloom: Boolean(bloom), grade: gradeOn } };
+  return {
+    render, readEntityIds, dispose, buffers,
+    idSize: [iw, ih],
+    passes: { outline: needsOutline, soft: hasSoft, haze: Boolean(hazePass), bloom: Boolean(bloom), grade: gradeOn },
+  };
 }

@@ -71,6 +71,47 @@ export class SceneGeometryBuffers {
     this.lastFaceWords = new Uint32Array(0);
     /** Facts of the last frame: tables, counts, the widest outline and softest object. */
     this.frame = null;
+    /** Whole-pixel offsets per entity number (x, y), for a look with a snapping grid. */
+    this.snapOffsets = new Float64Array((CAPACITY.entities + 1) * 2);
+  }
+
+  /**
+   * On a pixel grid of `n` output pixels, the offset that moves each entity's anchor onto the grid,
+   * written into `snapOffsets` by entity number (0, the background, never moves). `group`: the
+   * anchor the geometry export gives (the outermost group's pivot, or the object's depth plane
+   * under the camera), so every object of a group moves by the same whole pixels. `object`: the
+   * top-left corner of the object's own triangles. An entity without an anchor is not moved. A pure
+   * function of the frame: nothing is kept from the frame before.
+   */
+  computeSnap(handle, mode, n, triangles, vertices, triFaces, faceWords, entityCount) {
+    const off = this.snapOffsets;
+    off.fill(0, 0, (entityCount + 1) * 2);
+    const anchor = new Float64Array((entityCount + 1) * 2).fill(NaN);
+    if (mode === "group") {
+      const a = handle.anchors();
+      for (let e = 0; e < entityCount; e++) {
+        anchor[(e + 1) * 2] = a[e * 2];
+        anchor[(e + 1) * 2 + 1] = a[e * 2 + 1];
+      }
+    } else {
+      for (let i = 0; i < triangles; i++) {
+        const e = faceWords[triFaces[i] * 5];
+        for (let k = 0; k < 3; k++) {
+          const src = (i * 3 + k) * 6;
+          for (let c = 0; c < 2; c++) {
+            const v = vertices[src + c];
+            const at = e * 2 + c;
+            if (!(anchor[at] <= v)) anchor[at] = v; // NaN (none yet) or larger
+          }
+        }
+      }
+    }
+    for (let e = 1; e <= entityCount; e++) {
+      for (let c = 0; c < 2; c++) {
+        const v = anchor[e * 2 + c];
+        if (Number.isFinite(v)) off[e * 2 + c] = Math.round(v / n) * n - v;
+      }
+    }
   }
 
   /**
@@ -89,10 +130,28 @@ export class SceneGeometryBuffers {
     if (faceCount > CAPACITY.faces) throw tooMany("faces", faceCount, CAPACITY.faces);
     if (tables.entities.length > CAPACITY.entities) throw tooMany("objects", tables.entities.length, CAPACITY.entities);
     if (tables.paints.length > CAPACITY.paints) throw tooMany("gradients", tables.paints.length, CAPACITY.paints);
+    const grid = this.look.grid;
+    const snap = Boolean(grid && grid.snap !== "off");
+    if (snap) this.computeSnap(handle, grid.snap, grid.scale, triangles, vertices, triFaces, faceWords, tables.entities.length);
+    const off = this.snapOffsets;
 
-    // Vertices: the export's six floats plus the face of the triangle, fully rewritten.
+    // Vertices: the export's six floats plus the face of the triangle, fully rewritten; on a
+    // snapping grid x and y move by their entity's whole-pixel offset.
     const out = this.vertexData;
     for (let i = 0; i < triangles; i++) {
+      if (snap) {
+        const e = faceWords[triFaces[i] * 5];
+        const [ox, oy] = [off[e * 2], off[e * 2 + 1]];
+        for (let k = 0; k < 3; k++) {
+          const src = (i * 3 + k) * 6;
+          const dst = (i * 3 + k) * FLOATS_PER_VERTEX;
+          out[dst] = vertices[src] + ox;
+          out[dst + 1] = vertices[src + 1] + oy;
+          for (let c = 2; c < 6; c++) out[dst + c] = vertices[src + c];
+          out[dst + 6] = triFaces[i];
+        }
+        continue;
+      }
       for (let k = 0; k < 3; k++) {
         const src = (i * 3 + k) * 6;
         const dst = (i * 3 + k) * FLOATS_PER_VERTEX;

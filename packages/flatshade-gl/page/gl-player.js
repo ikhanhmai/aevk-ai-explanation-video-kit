@@ -4,14 +4,15 @@
 //   glPlayer.seek(t, frameIndex)                          draws the frame to the canvas; a pure function of its arguments
 //   glPlayer.readPixels()                                 RGBA bytes of the last frame, top row first
 //   await glPlayer.hashFrames([{ t, index }, ...])        SHA-256 of each frame's RGBA bytes, drawn in the given order
-//   glPlayer.idPass(t, frameIndex)                        entity number per pixel (base64 of Uint16, little endian)
+//   glPlayer.idPass(t, frameIndex)                        entity number per pixel (base64 of Uint16, little endian),
+//                                                         info.idWidth x info.idHeight (the grid size with a grid)
 //   await glPlayer.postPng(name)                          the last frame as PNG, POSTed to the page server's sink
 //
 // There are no clocks, random numbers or animation frames in the draw path. `benchmark` reads a
 // clock only around a loop of draws, outside them.
 import * as THREE from "three";
 import wasmInit, { load } from "/wasm/flatshade_wasm.js";
-import { validateLook, LookError } from "/src/look-schema-validate.js";
+import { validateLook, gridProblems, LookError } from "/src/look-schema-validate.js";
 import { loadShaders, buildPassGraph } from "./pass-graph-builder.js";
 
 THREE.ColorManagement.enabled = false;
@@ -47,6 +48,11 @@ async function init({ sceneText, lookJson, size }) {
   }
   const width = size ? size[0] : handle.width();
   const height = size ? size[1] : handle.height();
+  const sizeProblems = gridProblems(look, width, height);
+  if (sizeProblems.length) {
+    handle.free();
+    return { ok: false, kind: "look", problems: sizeProblems };
+  }
 
   const canvas = document.createElement("canvas");
   canvas.width = width;
@@ -80,6 +86,9 @@ async function init({ sceneText, lookJson, size }) {
     three: THREE.REVISION,
     width, height, fps: handle.fps(), duration: handle.duration(), frames: handle.frame_count(),
     ssaa: look.ssaa, passes: graph.passes,
+    // the pixel grid: output pixels per art pixel, and the size the passes and the id pass work at
+    grid: look.grid ? { scale: look.grid.scale, snap: look.grid.snap, width: graph.idSize[0], height: graph.idSize[1] } : null,
+    idWidth: graph.idSize[0], idHeight: graph.idSize[1],
     objects: JSON.parse(handle.object_ids_json()),
   };
   return { ok: true, info: state.info };

@@ -315,6 +315,7 @@ export async function renderRaw(argv, io = { stdout: process.stdout, stderr: pro
     sentinel: state.sentinel,
     hashes: opts.hashes ? state.hashes : null,
     lookHash: state.lookHash,
+    grid: info?.grid ?? null,
     message,
     diagnostics,
   });

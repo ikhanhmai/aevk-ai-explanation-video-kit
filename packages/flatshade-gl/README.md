@@ -38,7 +38,8 @@ flatshade-gl reap [--dry-run]
 
 - `still` writes `still_<t>.png` per time (three decimals, as `flatshade still`) and prints the path, the time, the
   size and the SHA-256 of the frame's RGBA bytes. `--ids` also writes `still_<t>.ids.png` (entity numbers, indexed
-  8-bit up to 255 entities, 16-bit grey above) and `.ids.json`, from the GL id pass at the look's supersampling.
+  8-bit up to 255 entities, 16-bit grey above) and `.ids.json` (with the pixels each entity owns), from the GL id
+  pass at the look's supersampling, or at the grid size for a look with a `grid`.
 - `hash` prints `<frame index> <sha256>` per frame and a final `digest` line, the layout of `flatshade hash`. The
   frames are drawn in the order asked for and printed in frame order, so equal output for `forward` and `reverse` shows
   that a frame does not depend on the ones drawn before it. `neighbour` draws each frame straight after the frame
@@ -95,7 +96,7 @@ flatshade-gl render scene.json --look look.json --raw 2>report.log | ffmpeg -f r
   (the tests compare the hashes). Cost is in the report: `msPerFrame` is the mean over the frame loop and p50 and
   p95 over batches of four frames, measured between finished batches, so it includes decoding and writing.
 - **Report.** One line of JSON: `exit` (code, reason, message, diagnostics), `versions`, `gpu`, `sentinel`,
-  `sceneFrames`, `frames`, `wallMs`, `msPerFrame`, `reloads`, and `frameSha256` (one SHA-256 of the RGBA bytes per
+  `sceneFrames`, `grid` (the look's pixel grid: `scale`, `snap`, and the internal `width` and `height`, or null), `frames`, `wallMs`, `msPerFrame`, `reloads`, and `frameSha256` (one SHA-256 of the RGBA bytes per
   frame when `--hashes F` is given; the file `F` has `<frame> <sha256>` lines).
 
 `verify-order` draws `--sample N` frames (default 12, spread over the scene) forward, in reverse, shuffled with a
@@ -118,7 +119,7 @@ not match `Metal` (`FLATSHADE_GL_RENDERER_PATTERN` changes the pattern), because
 different bytes. Every Chrome started is killed with its process group when the session closes, when the process
 exits and on a signal.
 
-## The look: `look-gl/0.1`
+## The look: `look-gl/0.1` and `look-gl/0.2`
 
 A JSON object. Every key is optional and a pass whose key is absent is off; `{"format": "look-gl/0.1"}` renders the
 plain scene. A present section, even `{}`, turns its pass on with the defaults below. Unknown keys, bad colours and
@@ -126,7 +127,7 @@ out-of-range numbers are refused at load with the JSON pointer of the key (`src/
 
 | Key | Values (default) | Pass |
 |---|---|---|
-| `format` | `"look-gl/0.1"` (required) | |
+| `format` | `"look-gl/0.1"` or `"look-gl/0.2"` (required) | |
 | `ssaa` | whole number 1 to 4 (2) | The scene is drawn this many times larger on each side and averaged down. |
 | `outline` | `colour` (scene's), `px` 0.5 to 8 (scene's), `scale` (1) | Lines where the face changes, in the colour and width of the object in front; an object's own outline wins over `colour` and `px`; `scale` multiplies every width. Decals without an outline draw none. |
 | `haze` | `colour`, `far` (required), `near` (0), `strength` 0 to 1 (1) | Colour pulled toward `colour` with the view distance between `near` and `far`, in scene units. The background is left alone. |
@@ -135,12 +136,40 @@ out-of-range numbers are refused at load with the JSON pointer of the key (`src/
 | `grade` | `saturation` 0 to 4 (1), `curve` 2 to 16 points `[x, y]` | Saturation about luma; a piecewise-linear tone curve baked into a 256-entry table. |
 | `vignette` | `strength` (0.3), `radius` (0.5), `softness` (0.6) | Darkening from `radius` to `radius + softness`, where 1 is the corner of the frame. |
 | `grain` | `amount` 0 to 0.5 (0.03), `seed` (0) | Integer noise of the pixel, the frame index and the seed, added at the output size. |
+| `grid` (0.2) | `scale` whole number 2 to 8 (required), `snap` `"off"`, `"group"` or `"object"` (`"group"`) | A pixel grid: every pass runs at the frame size divided by `scale`, one sample per pixel, and the last pass shows each art pixel as a `scale` x `scale` block (nearest neighbour). See below. |
+| `grain`, `vignette` (0.2) | `after_upscale` true or false (false) | With a grid: run after the upscale, at output pixels, instead of at the grid size. Only with `grid`. |
 
-Colours are `#rrggbb`. The spelling is `colour` throughout the look; the scene format keeps `color`.
+Colours are `#rrggbb`.
+
+`look-gl/0.2` is 0.1 plus the grid keys, the rule flatshade follows for scene formats: a 0.1 look renders to the same
+bytes as ever, and the 0.2 keys in a look that says 0.1 are refused (the message names the format that has them). A
+0.2 look without `grid` draws the bytes of the same look as 0.1.
+
+### The pixel grid (`grid`, look-gl/0.2)
+
+The output stays the scene size (or `--size`): the grid is internal. `scale` must divide the width and the height
+(1920x1080: 3 gives a 640x360 grid, 4 a 480x270 grid), else the look is refused with exit 1; `ssaa` must be absent or
+1. Text is not drawn here, so labels and captions composited by the caller stay at the output resolution.
+
+- **Coverage.** A triangle covers an art pixel when it covers the pixel's centre; there is no antialiasing, so every
+  `scale` x `scale` block of the output is one colour (unless grain or vignette run after the upscale).
+- **Snap.** Before the triangles are drawn, every object is moved by the offset that puts its anchor on the grid, so
+  rigid motion moves whole art pixels and a slowly moving shape does not change from frame to frame. `group`: the
+  anchor is the geometry export's (`SceneHandle::anchors`): the pivot of the object's outermost group, so all objects
+  of a group (nested groups too) move together, or, for an object that follows no group, the world origin on the
+  object's own depth, so a camera pan moves every object of one depth alike. `object`: the top-left corner of the
+  object's own triangles. `off`: no offset. Rotation and scale are not snapped, and parts at other depths still move
+  apart under a camera move (that is perspective). The offset depends only on the frame.
+- **Outlines.** A line is a whole number of art pixels: the object's width divided by `scale`, rounded, at least 1.
+  It lies outside the nearer face, starting at the first pixel beyond the boundary; at equal depth the face drawn later
+  is the nearer, so a decal without an outline draws none. An object without an outline draws none.
+- **Other passes.** Feather, haze, bloom, key and grade run at the grid size (a `soft` width is divided by `scale`),
+  and so do grain and vignette unless `after_upscale` says otherwise.
+- **Ids.** The id pass, `still --ids` and the blank-frame check work at the grid size. The spelling is `colour` throughout the look; the scene format keeps `color`.
 
 ## Passes
 
-All at the supersampled size unless noted: scene (paints and ids of the triangles), outline (from id and depth
+All at the supersampled size (the grid size with a `grid`) unless noted: scene (paints and ids of the triangles), outline (from id and depth
 edges), feather and haze, bloom, grade, then resolve to the output size with the grain.
 
 - **Paints.** Gradients are evaluated per pixel from the world x and y the geometry export carries, perspective
@@ -186,6 +215,11 @@ cargo when `target/release/flatshade` is missing; `FLATSHADE_BIN` overrides):
   frame; text pixels and overlay-only stacks (see `test/support/agreement.mjs`) are left out and reported;
 - with the empty look, the interiors of opaque flat faces equal the CPU render's bytes exactly;
 - order independence over 60 frames with every pass on, and the count check above;
+- the pixel grid at scales 3 and 4 (`test/grid-pixel-passes.test.mjs`, `test/scenes/pan-and-mover.json`, `test/looks/grid-*.json`):
+  every block one colour on all 60 frames through `render --raw`, no pixel changes in a held shot, the four draw
+  orders, whole-pixel motion of a group under a slow pan (no shape change with `snap: group`, a shape that changes
+  without it), grain and vignette after the upscale, a 0.2 look without a grid equal to 0.1, the id pass at grid size
+  against `flatshade still --ids --samples 1` at that size, and the cost on the 400-object scene;
 - the cost of every pass on a 400-object 1920x1080 scene (`FLATSHADE_GL_FRAME_BUDGET_MS`, default 25);
 - the command line: hash lines, stills, exit codes;
 - the capture driver: output size and bytes against the player's own hashes, `--frames`, reloads, the sentinel,

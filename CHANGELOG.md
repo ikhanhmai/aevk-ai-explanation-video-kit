@@ -9,6 +9,13 @@ All notable changes to the crates in this workspace. The crates share one versio
 - `flatshade-wasm`: scene loading and per-frame geometry for WebAssembly (not published).
 - `flatshade-gl` (a Node package, not a crate): an opt-in GPU renderer for 0.1 scenes in headless Chrome on a Mac GPU,
   with a capture driver, a draw-order check and a `reap` command for stray browsers.
+- `flatshade`: the frame geometry export has `anchors`, one screen point per entity that its rigid motion carries
+  (outermost group pivot, or the object's depth plane under the camera); `flatshade-wasm` returns them from
+  `SceneHandle::anchors`. They are not in the tables document: rendered bytes and geometry digests are unchanged.
+- `flatshade-gl`: look format `look-gl/0.2`, which adds an optional pixel grid (`grid`: scale 2 to 8, whole-pixel
+  snap of groups or objects, outlines in whole art pixels, every pass at grid size, nearest-neighbour upscale) and
+  `after_upscale` for grain and vignette. 0.1 looks render to the same bytes as before; the render report has `grid`,
+  and `still --ids` writes the pixel count of each entity.
 - `flatshade`: the FS0101 error for an unsupported `format` has new `expected` and `hint` text (the code and pointer
   are unchanged).
 

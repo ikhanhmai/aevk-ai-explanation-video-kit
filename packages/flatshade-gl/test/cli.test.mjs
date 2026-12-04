@@ -64,3 +64,33 @@ test("bad usage exits 2", () => {
   assert.equal(run("still", scenes.gradients, "--at", "9", "--out", dir).status, 2);
   assert.equal(run("hash", scenes.gradients, "--order", "sideways").status, 2);
 });
+
+test("still --ids with a grid look writes the ids at the grid size, with the pixels each object owns", () => {
+  const out = join(dir, "grid-stills");
+  const scene = join(dirname(fileURLToPath(import.meta.url)), "scenes/pan-and-mover.json");
+  const look = join(dirname(fileURLToPath(import.meta.url)), "looks/grid-4.json");
+  const r = run("still", scene, "--look", look, "--at", "0.5", "--out", out, "--ids");
+  assert.equal(r.status, 0, r.stderr);
+  const png = decodePng(readFileSync(join(out, "still_0.500.png")));
+  assert.deepEqual([png.width, png.height], [960, 540]);
+  const ids = decodePng(readFileSync(join(out, "still_0.500.ids.png")));
+  assert.deepEqual([ids.width, ids.height], [240, 135]);
+  const table = JSON.parse(readFileSync(join(out, "still_0.500.ids.json"), "utf8"));
+  assert.deepEqual([table.width, table.height], [240, 135]);
+  const body = table.entities.find((e) => e.id === "body");
+  assert.ok(body.drawn && body.pixels > 50, JSON.stringify(body));
+  assert.equal(table.entities.reduce((sum, e) => sum + e.pixels, 0) <= 240 * 135, true);
+});
+
+test("a grid that does not divide the frame, or a grid with supersampling, is refused with exit 1", () => {
+  const scene = join(dirname(fileURLToPath(import.meta.url)), "scenes/pan-and-mover.json");
+  const bad = join(dir, "bad-grid.json");
+  writeFileSync(bad, JSON.stringify({ format: "look-gl/0.2", grid: { scale: 7 } }));
+  const r = run("hash", scene, "--look", bad, "--frames", "0-1");
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /\/grid\/scale: 7 does not divide the frame size 960x540/);
+  writeFileSync(bad, JSON.stringify({ format: "look-gl/0.2", ssaa: 2, grid: { scale: 3 } }));
+  const s = run("hash", scene, "--look", bad, "--frames", "0-1");
+  assert.equal(s.status, 1);
+  assert.match(s.stderr, /\/ssaa: must be 1 or absent with grid/);
+});
