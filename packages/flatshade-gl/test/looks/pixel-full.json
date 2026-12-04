@@ -1,0 +1,20 @@
+{
+  "format": "look-gl/0.3",
+  "grid": { "scale": 3, "snap": "group" },
+  "outline": {},
+  "light": {
+    "ambient": [
+      { "to": 16, "level": 0.5, "tint": "#fff0dc" },
+      { "to": 40, "level": 0.42, "tint": "#d6dcff" },
+      { "to": 1000, "level": 0.34, "tint": "#c4ccf4" }
+    ],
+    "key": { "direction": [-0.5, -0.7, 0.55], "strength": 0.55, "wrap": 0.3 },
+    "points": { "radius": 0.2, "strength": 1.3, "overrides": { "window": { "radius": 0.16, "strength": 1.0 } } },
+    "clamp": 0.7,
+    "contact": { "strength": 0.55 }
+  },
+  "haze": { "colour": "#6a76b0", "near": 20, "far": 80, "strength": 0.4 },
+  "bloom": { "threshold": 0.05, "strength": 0.8, "radius": 0.6, "levels": 4, "land": 0.85 },
+  "grade": { "saturation": 1.05 },
+  "palette": { "lut": "../palettes/neutral.lut.png", "sha256": "fc2f24b997c76d88590e0c7257b9e69983c8bcea05dc5bd7383c292848c7afea", "dither": 0.6, "matrix": "bayer4" }
+}
