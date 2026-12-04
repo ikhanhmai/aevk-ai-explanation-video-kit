@@ -10,9 +10,10 @@
 // after the frame before it). Prints one JSON document on standard output. Exit codes: 0 identical,
 // 1 invalid scene or look, 2 the hashes differ or the environment failed, 3 internal, 64 bad usage.
 import { readFileSync } from "node:fs";
+import { dirname } from "node:path";
 import { pathToFileURL } from "node:url";
 import { LOOK_FORMAT } from "./look-schema-validate.js";
-import { SessionError } from "./gl-session.js";
+import { SessionError, lookAssetsFor } from "./gl-session.js";
 import { openCaptureSession, EnvironmentError } from "./capture-session.js";
 import { installCleanupHandlers, terminationSignal } from "./process-group-cleanup.js";
 import { sha256Hex } from "./run-report.js";
@@ -76,11 +77,12 @@ export async function verifyOrder(argv, out = process.stdout, err = process.stde
     } catch (e) {
       throw new UsageError(`cannot read or parse an input file: ${e.code ?? e.message}`);
     }
+    const assets = lookAssetsFor(lookJson, opts.look ? dirname(opts.look) : process.cwd());
     const session0 = { chromePath: opts.chrome, expectGpu: opts["expect-gpu"], allowSoftware: Boolean(opts.allowSoftware) };
     const hashesOf = async (order) => {
       const session = await openCaptureSession(session0);
       try {
-        const info = await session.loadScene({ sceneText, lookJson });
+        const info = await session.loadScene({ sceneText, lookJson, assets });
         const frames = sampleFrames(info.frames, sample);
         const ask = (indices) => session.call("hashFrames", indices.map((index) => ({ t: index / info.fps, index })));
         const got = new Map();

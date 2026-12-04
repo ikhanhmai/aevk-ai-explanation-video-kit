@@ -2,7 +2,7 @@
 
 A GPU player for [flatshade](../../crates/flatshade) scenes. It runs in headless Chrome on a Metal GPU,
 asks `flatshade-wasm` for the triangles of a frame, shades them with the paints, outlines, soft edges,
-haze, bloom, grade and grain that a *look* file asks for, and writes PNGs or prints hashes. It never
+haze, light, bloom, grade, palette and grain that a *look* file asks for, and writes PNGs or prints hashes. It never
 interprets a scene itself, so the loader, the timeline and the diagnostics are flatshade's own.
 
 No house look lives here: a look is data the caller supplies. Text is not drawn: labels and captions
@@ -29,6 +29,7 @@ are flatshade's, composited by the caller.
 
 ```text
 flatshade-gl still <scene.json> [--look look.json] --at t1,t2 --out dir|file.png [--ids] [--size WxH]
+                    [--view final|colour|light|emit|depth|ids|presnap]
 flatshade-gl hash  <scene.json> [--look look.json] [--order forward|reverse|shuffle|neighbour] [--frames a-b] [--size WxH]
 flatshade-gl render <scene.json> [--look look.json] --raw [--frames a:b] [--chrome path] [--timeout-frame S]
                     [--reload-every N] [--expect-gpu REGEX] [--allow-software] [--json-report F] [--hashes F]
@@ -40,6 +41,11 @@ flatshade-gl reap [--dry-run]
   size and the SHA-256 of the frame's RGBA bytes. `--ids` also writes `still_<t>.ids.png` (entity numbers, indexed
   8-bit up to 255 entities, 16-bit grey above) and `.ids.json` (with the pixels each entity owns), from the GL id
   pass at the look's supersampling, or at the grid size for a look with a `grid`.
+- `--view` writes a view of the frame instead of the picture, for a look-round sheet: `colour` (the scene's own colours,
+  before any pass), `light` (the light pass alone, as it would light a white surface; the look needs a `light`
+  section that lights something, else exit 1), `emit` (the emit mask), `depth` (near is light), `ids` (one colour
+  per object), `presnap` (the frame as it enters the palette snap) and `final` (the default). The views have no grain
+  or vignette. `--ids` is separate: it writes the numbers of the entities.
 - `hash` prints `<frame index> <sha256>` per frame and a final `digest` line, the layout of `flatshade hash`. The
   frames are drawn in the order asked for and printed in frame order, so equal output for `forward` and `reverse` shows
   that a frame does not depend on the ones drawn before it. `neighbour` draws each frame straight after the frame
@@ -119,7 +125,7 @@ not match `Metal` (`FLATSHADE_GL_RENDERER_PATTERN` changes the pattern), because
 different bytes. Every Chrome started is killed with its process group when the session closes, when the process
 exits and on a signal.
 
-## The look: `look-gl/0.1` and `look-gl/0.2`
+## The look: `look-gl/0.1`, `look-gl/0.2` and `look-gl/0.3`
 
 A JSON object. Every key is optional and a pass whose key is absent is off; `{"format": "look-gl/0.1"}` renders the
 plain scene. A present section, even `{}`, turns its pass on with the defaults below. Unknown keys, bad colours and
@@ -127,23 +133,27 @@ out-of-range numbers are refused at load with the JSON pointer of the key (`src/
 
 | Key | Values (default) | Pass |
 |---|---|---|
-| `format` | `"look-gl/0.1"` or `"look-gl/0.2"` (required) | |
+| `format` | `"look-gl/0.1"`, `"look-gl/0.2"` or `"look-gl/0.3"` (required) | |
 | `ssaa` | whole number 1 to 4 (2) | The scene is drawn this many times larger on each side and averaged down. |
 | `outline` | `colour` (scene's), `px` 0.5 to 8 (scene's), `scale` (1) | Lines where the face changes, in the colour and width of the object in front; an object's own outline wins over `colour` and `px`; `scale` multiplies every width. Decals without an outline draw none. |
 | `haze` | `colour`, `far` (required), `near` (0), `strength` 0 to 1 (1) | Colour pulled toward `colour` with the view distance between `near` and `far`, in scene units. The background is left alone. |
-| `bloom` | `threshold` (0), `strength` (0.6), `radius` 0 to 1 (0.5), `levels` 1 to 8 (5) | The emit mask, through a fixed mip chain of that many levels from half the output size down; `radius` mixes the wide levels in. |
+| `bloom` | `threshold` (0), `strength` (0.6), `radius` 0 to 1 (0.5), `levels` 1 to 8 (5), `land` 0 to 1 (0, 0.3) | The emit mask, through a fixed mip chain of that many levels from half the output size down; `radius` mixes the wide levels in. `land`: this share of the glow is multiplied by the surface colour on pixels that do not emit, instead of added over them. |
 | `key` | `direction` `[x, y]` (required, y down), `strength` -1 to 1 (0.2) | A wash across the frame: brighter by `strength` on the side the light comes from, darker on the other. |
 | `grade` | `saturation` 0 to 4 (1), `curve` 2 to 16 points `[x, y]` | Saturation about luma; a piecewise-linear tone curve baked into a 256-entry table. |
 | `vignette` | `strength` (0.3), `radius` (0.5), `softness` (0.6) | Darkening from `radius` to `radius + softness`, where 1 is the corner of the frame. |
 | `grain` | `amount` 0 to 0.5 (0.03), `seed` (0) | Integer noise of the pixel, the frame index and the seed, added at the output size. |
 | `grid` (0.2) | `scale` whole number 2 to 8 (required), `snap` `"off"`, `"group"` or `"object"` (`"group"`) | A pixel grid: every pass runs at the frame size divided by `scale`, one sample per pixel, and the last pass shows each art pixel as a `scale` x `scale` block (nearest neighbour). See below. |
 | `grain`, `vignette` (0.2) | `after_upscale` true or false (false) | With a grid: run after the upscale, at output pixels, instead of at the grid size. Only with `grid`. |
+| `light` (0.3) | `ambient`, `key`, `points`, `clamp`, `contact`; every part optional | Light computed from depth, position and emitters, multiplied by the surface colour. See below. |
+| `palette` (0.3) | `lut` and `sha256` (required), `dither` 0 to 1 (0), `matrix` `"bayer4"` or `"bayer8"` (`"bayer4"`) | Snaps the frame to a palette, with an ordered dither between two entries of one ramp. Needs `grid`. See below. |
 
 Colours are `#rrggbb`.
 
 `look-gl/0.2` is 0.1 plus the grid keys, the rule flatshade follows for scene formats: a 0.1 look renders to the same
 bytes as ever, and the 0.2 keys in a look that says 0.1 are refused (the message names the format that has them). A
-0.2 look without `grid` draws the bytes of the same look as 0.1.
+0.2 look without `grid` draws the bytes of the same look as 0.1. `look-gl/0.3` is 0.2 plus `light`, `palette` and
+`bloom.land` by the same rule: a 0.3 look without them draws the bytes of the 0.2 (and so the 0.1) look, and a look
+that says an earlier format and has them is refused with the format that has them named.
 
 ### The pixel grid (`grid`, look-gl/0.2)
 
@@ -167,10 +177,60 @@ The output stays the scene size (or `--size`): the grid is internal. `scale` mus
   and so do grain and vignette unless `after_upscale` says otherwise.
 - **Ids.** The id pass, `still --ids` and the blank-frame check work at the grid size. The spelling is `colour` throughout the look; the scene format keeps `color`.
 
+### Light (`light`, look-gl/0.3)
+
+Light is computed from what the scene attachments hold, in its own pass between the soft-edge feather and the haze,
+and multiplies the surface colour: `lit = colour * (ambient + key + points) * contact`. The scene's own colours stay
+as drawn (the `colour` view), and the `light` view shows the light alone. Background pixels (what no object covers)
+and the pixels of objects with `emit` above 0 are left as they are, so an emitter keeps its authored brightness. All
+parts are pure functions of the frame; nothing is kept from the frame before. Colours are display-referred sRGB, so
+the multiplication is of encoded values, as everywhere in this player.
+
+| Part | Values | Effect |
+|---|---|---|
+| `ambient` | 1 to 8 bands `{ "to": depth, "level": 0..1, "tint": colour ("#ffffff") }`, `to` rising | The ambient light of a pixel is the tint times the level of the first band whose `to` is at least the pixel's view distance (the last band beyond all of them). The bands are steps, so an object that spans a band edge shows a seam: put each plane's `to` just past it. Absent: ambient is 1. |
+| `key` | `direction` `[x, y, z]` (required; toward the light, y down, z toward the viewer), `strength` 0 to 4 (1), `wrap` 0 to 1 (0) | A key light: `strength * clamp((n . direction + wrap) / (1 + wrap), 0, 1)` added to the light. |
+| `points` | `radius` in frame heights, above 0 to 2 (0.2), `strength` 0 to 8 (1), `overrides` `{ "<object id>": { "radius", "strength" } }` | One point light for each object with `emit` above 0 that has area on screen, at the area-weighted centroid of its triangles as drawn, in the object's mean colour (a gradient counts as the mean of its stops), with a smooth falloff `(1 - (d / radius)^2)^2` in screen distance. At most 16 lights a frame: with more emitters those with the most `emit` times area are kept, equal ones in object order. No occlusion and no bounce: a light reaches a far plane as it reaches a near one. |
+| `clamp` | above 0 to 1 | A luma ceiling for lit pixels that do not emit; anything brighter is scaled down in colour, so emitters stay the brightest thing in the frame. |
+| `contact` | `strength` 0 to 1 (0.5) | A contact shade from the `soft` objects that do not emit: the light is multiplied by `1 - strength * coverage`, where the coverage is those objects' feathered shape where they are in front. Draw the shadow under an actor as a `soft` polygon in the ground's colour (so only the shade shows), or in a darker colour (then it is darkened further). It is off in a frame with no soft object in view. |
+
+**No normals.** Format 0.1 has no surface normals, so the key light cannot shade a form. The facing it uses is that of
+the face's paint: a face with a linear gradient leans 45 degrees toward the brighter end of the gradient (the side
+that faces the light in a shaded drawing); every other face, flat or radial, faces the viewer. So the key can show a
+painted gradient and cannot round a flat shape; ambient bands and point lights carry the value structure. Normals
+would be a scene format change.
+
+### Palette snap and ordered dither (`palette`, look-gl/0.3)
+
+`palette` needs `grid`. After the grade, every art pixel is snapped to a palette colour, on the grid, before the upscale,
+so the output holds only palette colours (unless grain or vignette run after the upscale).
+
+- **The files.** `lut` names `<name>.lut.png`, a 512 x 512 RGBA table of the 64 x 64 x 64 sRGB cube (8 x 8 tiles of 64 x 64:
+  the tile is the blue cell, the pixel in it is the red and green cell; a cell of a channel value `v` is `round(v * 63 / 255)`).
+  Each cell holds, in R, the nearest palette entry, in G, the nearest other entry **of the same ramp**, in B, how far the cell's
+  colour lies from the first toward the second (0 to 255; at most 128, because the first is the nearer), and 255 in A. The palette
+  colours are in `<name>.colours.png` beside it (N x 1, N up to 256). Paths are relative to the look file.
+- **The hash.** `sha256` is the SHA-256 of the decoded pixels of both images (so a PNG written by another encoder with the same
+  pixels matches). The driver refuses a palette whose hash differs from the look's (exit 1) and the pixels are part of the look
+  hash in the render report, so a changed palette changes the look hash and, with it, any golden keyed by it.
+- **The dither.** With `dither` 0 the first entry is taken: pure nearest. Otherwise the second entry replaces it where an ordered
+  Bayer matrix (`matrix`, 4 x 4 or 8 x 8) falls below a share `u`: the table's `t` within a band of width `dither / 2` below the
+  halfway point (all of 0 to 1/2 at `dither` 1, where the average colour is the input's; a smaller `dither` dithers only near
+  the border between the two entries). The matrix is anchored to the art-pixel grid, so it does not move when the camera does, and
+  a held shot does not change. A dither anchored to the grid reads as a screen door when the picture pans; keep `dither` low and look at it
+  after encoding. All fetches are exact (`texelFetch`, no filtering).
+- **Building a palette.** `node scripts/build-palette-lut.js ramps.json --out dir/name` reads
+  `{ "ramps": [ { "name": "stone", "colours": ["#16161d", ...] }, ... ] }` (up to 256 colours in all, a ramp's colours in order),
+  writes `dir/name.lut.png` and `dir/name.colours.png`, and prints one JSON line with the entry count and the `sha256` for the look.
+  Distances are in Oklab, as integers (2^20 to the unit), and the mix is integer arithmetic, so a tie resolves to the lower palette
+  index on every machine. A cell that holds a palette colour is represented by that colour, so each palette colour maps to itself;
+  two palette colours in one cell are reported, and the lower index wins. The kit ships only a neutral test palette
+  (`test/palettes/neutral.json`); a film's own ramps live with the film.
+
 ## Passes
 
 All at the supersampled size (the grid size with a `grid`) unless noted: scene (paints and ids of the triangles), outline (from id and depth
-edges), feather and haze, bloom, grade, then resolve to the output size with the grain.
+edges), feather (soft objects), light, haze, bloom, grade, palette snap (with a `palette`), then resolve to the output size with the grain.
 
 - **Paints.** Gradients are evaluated per pixel from the world x and y the geometry export carries, perspective
   correct, as an interpolation of the stops in sRGB. Opaque faces draw first with a depth test; overlay faces (decals
@@ -220,6 +280,13 @@ cargo when `target/release/flatshade` is missing; `FLATSHADE_BIN` overrides):
   orders, whole-pixel motion of a group under a slow pan (no shape change with `snap: group`, a shape that changes
   without it), grain and vignette after the upscale, a 0.2 look without a grid equal to 0.1, the id pass at grid size
   against `flatshade still --ids --samples 1` at that size, and the cost on the 400-object scene;
+- the light and the palette (`test/light-*.test.mjs`, `test/palette-*.test.mjs`, `test/scenes/lit-pan.json`, `test/looks/pixel-full.json`,
+  `test/palettes/neutral.json`): the table builder (every palette colour maps to itself, ties go to the lower index, both entries of a cell
+  are of one ramp, the committed palette still builds to its hash), a snapped frame of palette colours only, a dithered pixel that is one of two
+  entries of one ramp, the matrix pattern of a flat colour, no change in a held shot with the dither on, the four draw orders over 60 frames
+  with every pass on, the driver's refusal of a palette whose hash differs, point lights that change a share of the pixels and never pass the
+  clamp, ambient bands, key facing, emitters left alone, contact shade, glow that lands, the debug views, a 0.3 look without the new keys equal to
+  the 0.1 look, and the cost with every pass on;
 - the cost of every pass on a 400-object 1920x1080 scene (`FLATSHADE_GL_FRAME_BUDGET_MS`, default 25);
 - the command line: hash lines, stills, exit codes;
 - the capture driver: output size and bytes against the player's own hashes, `--frames`, reloads, the sentinel,

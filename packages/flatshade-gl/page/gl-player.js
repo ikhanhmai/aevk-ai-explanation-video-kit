@@ -1,6 +1,7 @@
 // The page's interface for the Node side: load a scene and a look, then ask for frames.
 //
 //   await glPlayer.init({ sceneText, lookJson, size })   scene diagnostics or look problems come back as data
+//   glPlayer.setView(name)                                the debug view later draws show ("final" is the picture)
 //   glPlayer.seek(t, frameIndex)                          draws the frame to the canvas; a pure function of its arguments
 //   glPlayer.readPixels()                                 RGBA bytes of the last frame, top row first
 //   await glPlayer.hashFrames([{ t, index }, ...])        SHA-256 of each frame's RGBA bytes, drawn in the given order
@@ -12,12 +13,12 @@
 // clock only around a loop of draws, outside them.
 import * as THREE from "three";
 import wasmInit, { load } from "/wasm/flatshade_wasm.js";
-import { validateLook, gridProblems, LookError } from "/src/look-schema-validate.js";
+import { validateLook, gridProblems, LookError, VIEWS } from "/src/look-schema-validate.js";
 import { loadShaders, buildPassGraph } from "./pass-graph-builder.js";
 
 THREE.ColorManagement.enabled = false;
 
-const state = { handle: null, renderer: null, graph: null, width: 0, height: 0, fps: 30, pixels: null, look: null, info: null };
+const state = { handle: null, renderer: null, graph: null, width: 0, height: 0, fps: 30, pixels: null, look: null, info: null, view: "final" };
 
 const toHex = (buf) => Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, "0")).join("");
 
@@ -26,7 +27,7 @@ function rendererString(gl) {
   return dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
 }
 
-async function init({ sceneText, lookJson, size }) {
+async function init({ sceneText, lookJson, size, assets = null }) {
   dispose();
   let look;
   try {
@@ -34,6 +35,9 @@ async function init({ sceneText, lookJson, size }) {
   } catch (e) {
     if (e instanceof LookError) return { ok: false, kind: "look", problems: e.problems };
     throw e;
+  }
+  if (look.palette && !assets?.palette) {
+    return { ok: false, kind: "look", problems: [{ pointer: "/palette", message: "the palette images were not given to the player" }] };
   }
   await wasmInit();
   let handle;
@@ -73,7 +77,7 @@ async function init({ sceneText, lookJson, size }) {
   handle.geometry(0, width, height);
   const hasSoft = JSON.parse(handle.tables_json()).entities.some((e) => e.soft > 0);
   const shaders = await loadShaders();
-  const graph = buildPassGraph({ renderer, look, shaders, width, height, hasSoft });
+  const graph = buildPassGraph({ renderer, look, shaders, width, height, hasSoft, assets });
 
   Object.assign(state, {
     handle, renderer, graph, width, height, fps: handle.fps(), look,
@@ -85,7 +89,7 @@ async function init({ sceneText, lookJson, size }) {
     renderer: rendererString(gl),
     three: THREE.REVISION,
     width, height, fps: handle.fps(), duration: handle.duration(), frames: handle.frame_count(),
-    ssaa: look.ssaa, passes: graph.passes,
+    ssaa: look.ssaa, passes: graph.passes, pixelPasses: graph.pixelPasses,
     // the pixel grid: output pixels per art pixel, and the size the passes and the id pass work at
     grid: look.grid ? { scale: look.grid.scale, snap: look.grid.snap, width: graph.idSize[0], height: graph.idSize[1] } : null,
     idWidth: graph.idSize[0], idHeight: graph.idSize[1],
@@ -94,8 +98,15 @@ async function init({ sceneText, lookJson, size }) {
   return { ok: true, info: state.info };
 }
 
+/** Chooses what the next draws show: "final" or a debug view (see VIEWS in look-schema-validate.js). */
+function setView(name) {
+  if (!VIEWS.includes(name)) throw new Error(`unknown view ${JSON.stringify(name)}; one of ${VIEWS.join(", ")}`);
+  if (name === "light" && !state.graph.pixelPasses.light) throw new Error('the "light" view needs a look with a light section that lights something');
+  state.view = name;
+}
+
 function seek(t, frameIndex) {
-  const fr = state.graph.render(state.handle, t, frameIndex ?? Math.round(t * state.fps));
+  const fr = state.graph.render(state.handle, t, frameIndex ?? Math.round(t * state.fps), state.view);
   return { triangles: fr.triangles };
 }
 
@@ -180,11 +191,11 @@ function dispose() {
     state.renderer.domElement.remove();
   }
   if (state.handle) state.handle.free();
-  Object.assign(state, { handle: null, renderer: null, graph: null });
+  Object.assign(state, { handle: null, renderer: null, graph: null, view: "final" });
 }
 
 /** The frame facts of the last drawn frame (entities, paints, background). */
 const tables = () => state.graph.buffers.frame.tables;
 
-window.glPlayer = { init, tables, seek, readPixels, sha, hashFrames, idPass, postPng, benchmark, stats, dispose, info: () => state.info };
+window.glPlayer = { init, tables, setView, seek, readPixels, sha, hashFrames, idPass, postPng, benchmark, stats, dispose, info: () => state.info };
 window.glPlayerReady = true;

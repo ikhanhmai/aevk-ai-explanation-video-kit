@@ -67,10 +67,10 @@ export async function openCaptureSession({
     }
 
     /** Loads a scene and look into the page and checks the GPU. Throws SessionError for a bad scene or look. */
-    async function loadScene({ sceneText, lookJson, size = null }) {
+    async function loadScene({ sceneText, lookJson, size = null, assets = null }) {
       let result;
       try {
-        result = await withTimeout(page.evaluate((args) => window.glPlayer.init(args), { sceneText, lookJson, size }), loadTimeoutMs, "timeout", "loading the scene");
+        result = await withTimeout(page.evaluate((args) => window.glPlayer.init(args), { sceneText, lookJson, size, assets }), loadTimeoutMs, "timeout", "loading the scene");
       } catch (e) {
         if (e instanceof EnvironmentError) throw e;
         if (/WebGL2|EXT_color_buffer_float|context/i.test(e.message)) throw new EnvironmentError("gpu", `no usable WebGL2 context: ${e.message}`);

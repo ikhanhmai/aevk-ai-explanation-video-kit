@@ -16,6 +16,12 @@ All notable changes to the crates in this workspace. The crates share one versio
   snap of groups or objects, outlines in whole art pixels, every pass at grid size, nearest-neighbour upscale) and
   `after_upscale` for grain and vignette. 0.1 looks render to the same bytes as before; the render report has `grid`,
   and `still --ids` writes the pixel count of each entity.
+- `flatshade-gl`: look format `look-gl/0.3`, which adds optional `light` (ambient by depth band, a key light that follows a
+  gradient's facing, point lights from the emitting objects, a luma ceiling, contact shade from soft objects), `bloom.land`
+  (glow that lands on surfaces) and `palette` (snap to a palette table built by `scripts/build-palette-lut.js`, with an ordered
+  dither between two entries of one ramp; needs `grid`), and `still --view` for the colour, light, emit, depth, ids and pre-snap
+  views. Looks of earlier formats, and 0.3 looks without the new keys, render to the same bytes as before; the render report's look
+  hash includes the palette's pixels.
 - `flatshade`: the FS0101 error for an unsupported `format` has new `expected` and `hint` text (the code and pointer
   are unchanged).
 

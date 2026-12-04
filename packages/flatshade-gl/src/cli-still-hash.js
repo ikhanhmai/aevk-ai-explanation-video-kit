@@ -3,6 +3,7 @@
 // prints the SHA-256 of every frame's RGBA bytes, in the layout of `flatshade hash`.
 //
 //   flatshade-gl still <scene.json> [--look look.json] --at t1,t2 --out dir|file.png [--ids] [--size WxH]
+//                                   [--view final|colour|light|emit|depth|ids|presnap]
 //   flatshade-gl hash  <scene.json> [--look look.json] [--order forward|reverse|shuffle|neighbour]
 //                                   [--frames a-b] [--size WxH]
 //
@@ -11,7 +12,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync, existsSync, statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { LOOK_FORMAT } from "./look-schema-validate.js";
+import { LOOK_FORMAT, VIEWS } from "./look-schema-validate.js";
 import { openSession, SessionError } from "./gl-session.js";
 import { encodeIds } from "./png-codec.js";
 
@@ -19,9 +20,10 @@ class UsageError extends Error {}
 
 const USAGE = `usage:
   flatshade-gl still <scene.json> [--look look.json] --at t1,t2 --out dir|file.png [--ids] [--size WxH]
+                     [--view ${VIEWS.join("|")}]
   flatshade-gl hash  <scene.json> [--look look.json] [--order forward|reverse|shuffle|neighbour] [--frames a-b] [--size WxH]`;
 
-const VALUE_OPTIONS = new Set(["--look", "--at", "--out", "--size", "--order", "--frames"]);
+const VALUE_OPTIONS = new Set(["--look", "--at", "--out", "--size", "--order", "--frames", "--view"]);
 const FLAG_OPTIONS = new Set(["--ids"]);
 
 export function parseArgs(argv) {
@@ -43,6 +45,8 @@ export function parseArgs(argv) {
     }
   }
   if (positional.length !== 1) throw new UsageError("give exactly one scene file");
+  if (opts.view !== undefined && command !== "still") throw new UsageError("--view belongs to still");
+  if (opts.view !== undefined && !VIEWS.includes(opts.view)) throw new UsageError(`--view is one of ${VIEWS.join(", ")}; found ${JSON.stringify(opts.view)}`);
   return { command, scene: positional[0], opts };
 }
 
@@ -189,8 +193,16 @@ export async function main(argv) {
     const sceneText = readJson(args.scene, "scene");
     const lookJson = args.opts.look ? safeParse(readJson(args.opts.look, "look"), args.opts.look) : { format: LOOK_FORMAT };
     const size = args.opts.size ? parseSize(args.opts.size) : null;
-    const session = await openSession({ sceneText, lookJson, size });
+    const session = await openSession({ sceneText, lookJson, size, lookDir: args.opts.look ? dirname(args.opts.look) : process.cwd() });
     try {
+      if (args.opts.view) {
+        try {
+          await session.call("setView", args.opts.view);
+        } catch (e) {
+          // the page refuses a view the look cannot show (light without a light section)
+          throw new SessionError("look", String(e.message).replace(/^Evaluation failed: (Error: )?/, "").split("\n")[0]);
+        }
+      }
       if (args.command === "hash") await runHash(session, args.opts);
       else await runStill(session, args.opts);
     } finally {

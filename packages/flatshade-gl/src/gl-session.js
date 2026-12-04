@@ -1,6 +1,7 @@
 // One browser, one page, one loaded scene: the Node side of the player.
 import { launchChrome } from "./browser-launch.js";
 import { startPageServer } from "./page-server.js";
+import { resolveLookAssets, PaletteError } from "./palette-assets.js";
 
 /** A scene or look the player refused, or a GPU that cannot be used. `kind` says which. */
 export class SessionError extends Error {
@@ -12,14 +13,28 @@ export class SessionError extends Error {
   }
 }
 
+/**
+ * The palette images a look names (null for a look without a palette), read from `lookDir` and checked against the
+ * look's hash. A missing, unreadable or changed file is a SessionError of kind "look".
+ */
+export function lookAssetsFor(lookJson, lookDir = process.cwd()) {
+  try {
+    return resolveLookAssets(lookJson, lookDir);
+  } catch (e) {
+    if (e instanceof PaletteError) throw new SessionError("look", e.message, [{ pointer: "/palette", message: e.message }]);
+    throw e;
+  }
+}
+
 /** The renderer must be a hardware Metal one unless FLATSHADE_GL_RENDERER_PATTERN says otherwise. */
 const rendererPattern = () => new RegExp(process.env.FLATSHADE_GL_RENDERER_PATTERN || "Metal", "i");
 
 /**
  * Opens a session. `lookJson` is the parsed look file; `size` is [width, height] or null for the
- * scene's own size. Close the session when done, in a `finally`.
+ * scene's own size. `lookDir` is where a look's palette files are looked for. Close the session when done, in a `finally`.
  */
-export async function openSession({ sceneText, lookJson, size = null }) {
+export async function openSession({ sceneText, lookJson, size = null, lookDir = process.cwd() }) {
+  const assets = lookAssetsFor(lookJson, lookDir);
   const server = await startPageServer();
   let chrome = null;
   const close = async () => {
@@ -37,7 +52,7 @@ export async function openSession({ sceneText, lookJson, size = null }) {
 
     let result;
     try {
-      result = await page.evaluate((args) => window.glPlayer.init(args), { sceneText, lookJson, size });
+      result = await page.evaluate((args) => window.glPlayer.init(args), { sceneText, lookJson, size, assets });
     } catch (e) {
       throw new SessionError("page", `the player failed to start: ${e.message}`, { pageErrors });
     }
