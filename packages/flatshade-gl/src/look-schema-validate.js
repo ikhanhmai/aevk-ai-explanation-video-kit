@@ -103,6 +103,8 @@ const LIGHT_FIELDS = {
   points: {
     radius: num(0, 2, 0.2, { minExclusive: true }),
     strength: num(0, 8, 1),
+    // stepped pools: the falloff rounded up to whole steps of 1 / steps; absent (null) is the smooth falloff
+    steps: int(1, 8, null),
   },
   contact: {
     strength: num(0, 1, 0.5),

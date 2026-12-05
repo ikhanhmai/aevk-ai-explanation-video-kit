@@ -242,7 +242,8 @@ export function buildPassGraph({ renderer, look, shaders, width, height, hasSoft
       uPointCount: { value: 0 }, uPointAt: { value: none(MAX_POINT_LIGHTS, () => v2(0, 0)) },
       uPointRadius: { value: none(MAX_POINT_LIGHTS, () => 1) }, uPointLight: { value: none(MAX_POINT_LIGHTS, () => new THREE.Vector3()) },
       uAspect: { value: width / height },
-    }, contactOn ? { CONTACT: 1 } : {});
+      // stepped pools are compiled in only when the look asks for them, so a look without `steps` keeps its program and bytes
+    }, { ...(contactOn ? { CONTACT: 1 } : {}), ...(light.points?.steps ? { POINT_STEPS: light.points.steps } : {}) });
   }
   /** Sets the point lights of the frame: the look's radius and strength, or the object's own override. */
   function setPointLights(lights) {

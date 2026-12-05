@@ -5,6 +5,7 @@
 //
 //   background pixels (face 0) and pixels of emitting objects are left as they are
 //   lit = colour * (ambient + key + sum of points) * contact
+//   a point's falloff is smooth, or with POINT_STEPS defined (look `light.points.steps`) whole steps of 1 / POINT_STEPS
 //   lit is then scaled down to the luma ceiling `uClamp` (when above 0), so emitters stay the brightest
 //
 // uMode 1 writes the light itself, as it would light a white surface, for the light debug view.
@@ -100,7 +101,13 @@ void main() {
     if (i >= uPointCount) break;
     float t = length((uv - uPointAt[i]) * vec2(uAspect, 1.0)) / uPointRadius[i];
     float f = max(1.0 - t * t, 0.0);
+#ifdef POINT_STEPS
+    // stepped pool: the falloff rounded up to a whole step, so the pool is POINT_STEPS hard bands that reach as far as
+    // the smooth one; on a grid this runs once per art pixel, so every band edge is a whole art pixel
+    light += uPointLight[i] * (ceil(f * f * float(POINT_STEPS)) / float(POINT_STEPS));
+#else
     light += uPointLight[i] * (f * f);
+#endif
   }
 #ifdef CONTACT
   vec4 soft = texture(tSoftColour, uv);

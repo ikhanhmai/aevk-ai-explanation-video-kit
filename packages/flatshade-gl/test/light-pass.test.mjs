@@ -1,5 +1,5 @@
 // GPU tests of the light pass (look-gl/0.3 `light`) and of bloom.land: ambient bands by depth, the key light's
-// facing, point lights from the emitting objects and the luma ceiling, emitters left alone, the contact shade,
+// facing, point lights from the emitting objects (smooth or in stepped pools) and the luma ceiling, emitters left alone, the contact shade,
 // glow that lands on surfaces, and the rule that a look without the new keys keeps its bytes. Need the pinned
 // Chrome for Testing and a Metal GPU (see README).
 import test from "node:test";
@@ -59,6 +59,58 @@ test("a point light changes a share of the non-emissive pixels and never lifts o
   // the clamp is doing work: without it the lit surfaces go higher
   const unclamped = await draw({ ...base, light: { ambient: flatAmbient, points: { radius: 0.25, strength: 1.5 } } });
   assert.ok(surfaces.some(([x, y]) => lumaAt(unclamped.frame, x * N, y * N) > clamp * 255 + 10));
+});
+
+/** The light view (the light alone, as it lights a white surface) and the entity of each art pixel, for one look. */
+async function lightView(look, t = T) {
+  return withSession({ scene: litScene, look }, async (s) => {
+    await s.call("setView", "light");
+    const frame = await framePixels(s, t);
+    return { frame, ids: await glIds(s, t), gw: s.info.idWidth, gh: s.info.idHeight };
+  });
+}
+
+test("stepped light pools: a pool is whole steps, reaches as far as the smooth pool and is never darker than it", async () => {
+  const steps = 3;
+  // the lamp's pool alone (the window's light has strength 0) over a flat ambient, in the light view
+  const lamp = (points) => ({ ...base, light: { ambient: [{ to: 1000, level: 0.3 }], points: { radius: 0.3, strength: 1, ...points } } });
+  const ambient = await lightView(lamp({ overrides: { window: { strength: 0 }, lamp: { strength: 0 } } }));
+  const smooth = await lightView(lamp({ overrides: { window: { strength: 0 } } }));
+  const stepped = await lightView(lamp({ overrides: { window: { strength: 0 } }, steps }));
+  const rgb = (d, x, y) => {
+    const o = (y * N * d.frame.width + x * N) * 4;
+    return [d.frame.data[o], d.frame.data[o + 1], d.frame.data[o + 2]];
+  };
+  const surfaces = pixelsOf(smooth, (v) => v > 0 && !emitters.includes(v));
+  const lit = (d) => surfaces.filter(([x, y]) => rgb(d, x, y).join() !== rgb(ambient, x, y).join());
+  const levels = (d) => new Set(surfaces.map(([x, y]) => rgb(d, x, y).join()));
+  console.log(`# lamp pool on ${lit(smooth).length} of ${surfaces.length} surface art pixels: ${levels(smooth).size} levels smooth, ${levels(stepped).size} stepped`);
+  assert.ok(lit(smooth).length > 500, "the lamp's pool falls on the surfaces");
+  // the ambient level and one level per step: hard bands, not a ramp
+  assert.ok(levels(stepped).size <= steps + 1 && levels(stepped).size >= 3, `${levels(stepped).size} levels`);
+  assert.ok(levels(smooth).size > 2 * (steps + 1), "the smooth falloff has many levels");
+  // the falloff is rounded up to a whole step: the pool keeps its reach and no pixel gets darker (one level for rounding)
+  const steppedLit = new Set(lit(stepped).map((p) => p.join()));
+  for (const p of lit(smooth)) assert.ok(steppedLit.has(p.join()), `pixel ${p} is lit by the smooth pool only`);
+  for (const [x, y] of surfaces) {
+    const [a, b] = [rgb(smooth, x, y), rgb(stepped, x, y)];
+    for (let k = 0; k < 3; k++) assert.ok(b[k] >= a[k] - 1, `pixel ${x},${y} channel ${k}: stepped ${b[k]} below smooth ${a[k]}`);
+  }
+});
+
+test("stepped light pools are a pure function of the frame, and change the picture of a full look", async () => {
+  const full = readLook(join(here, "looks/pixel-full.json"));
+  const stepped = { ...full, light: { ...full.light, points: { ...full.light.points, steps: 4 } } };
+  const at = (s, t) => s.call("hashFrames", [{ t, index: Math.round(t * 30) }]).then((h) => h[0]);
+  const smoothHash = await withSession({ scene: litScene, look: full }, (s) => at(s, T));
+  await withSession({ scene: litScene, look: stepped }, async (s) => {
+    const alone = await at(s, T);
+    for (const other of [0.1, 1.9, 0.8, 1.0]) {
+      await at(s, other);
+      assert.equal(await at(s, T), alone, `after t=${other}`);
+    }
+    assert.notEqual(alone, smoothHash);
+  });
 });
 
 test("ambient bands set the level by depth: moving the far band changes the far objects and leaves the near ones", async () => {

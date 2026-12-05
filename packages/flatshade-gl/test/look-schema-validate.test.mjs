@@ -121,7 +121,7 @@ test("look-gl/0.3: light, palette and bloom.land, with defaults filled in", () =
   assert.equal(look.bloom.land, 0.8);
   assert.deepEqual(look.light.ambient, [{ to: 10, level: 0.5, tint: "#ffffff" }, { to: 40, level: 0.3, tint: "#aabbcc" }]);
   assert.deepEqual(look.light.key, { direction: [-1, -1, 1], strength: 1, wrap: 0 });
-  assert.deepEqual(look.light.points, { radius: 0.2, strength: 1, overrides: { lamp: { radius: null, strength: 2 } } });
+  assert.deepEqual(look.light.points, { radius: 0.2, strength: 1, steps: null, overrides: { lamp: { radius: null, strength: 2 } } });
   assert.equal(look.light.clamp, 0.6);
   assert.deepEqual(look.light.contact, { strength: 0.5 });
   assert.deepEqual(look.palette, { lut: "p.lut.png", sha256: SHA, dither: 0, matrix: "bayer4" });
@@ -145,6 +145,20 @@ test("look-gl/0.3: bad light and palette values are reported with their pointers
   assert.deepEqual(pointers({ light: { glow: 1 } }), ["/light/glow"]);
   assert.deepEqual(pointers({ palette: { lut: "p.png", sha256: "z", dither: 2, matrix: "bayer2" } }), ["/palette/dither", "/palette/lut", "/palette/matrix", "/palette/sha256"]);
   assert.deepEqual(pointers({ palette: {} }), ["/palette/lut", "/palette/sha256"]);
+});
+
+test("look-gl/0.3: stepped light pools take a whole number of steps from 1 to 8, and absent is the smooth falloff", () => {
+  const points = (p) => validateLook({ format: LOOK_FORMAT_PIXEL, light: { points: p } }).light.points;
+  assert.equal(points({}).steps, null);
+  assert.equal(points({ steps: 1 }).steps, 1);
+  assert.equal(points({ steps: 8 }).steps, 8);
+  for (const steps of [0, 9, 2.5, "4", null, true]) {
+    const p = problemsOf({ format: LOOK_FORMAT_PIXEL, light: { points: { steps } } });
+    assert.deepEqual(p.map((x) => x.pointer), ["/light/points/steps"], JSON.stringify(steps));
+  }
+  // steps belong to the look, not to one object's override
+  assert.deepEqual(problemsOf({ format: LOOK_FORMAT_PIXEL, light: { points: { overrides: { lamp: { steps: 2 } } } } }).map((x) => x.pointer),
+    ["/light/points/overrides/lamp/steps"]);
 });
 
 test("look-gl/0.3: a palette needs a grid", () => {
