@@ -23,7 +23,7 @@ All notable changes to the crates in this workspace. The crates share one versio
   views. Looks of earlier formats, and 0.3 looks without the new keys, render to the same bytes as before; the render report's look
   hash includes the palette's pixels.
 - `flatshade-gl`: `light.points.steps` (look-gl/0.3, a whole number 1 to 8, off by default) draws each point light's pool
-  as that many hard bands, the falloff rounded up to whole steps, one band edge per whole art pixel on a grid. Looks without
+  as that many hard bands, the falloff rounded up to whole steps; on a grid every band edge is a whole art pixel. Looks without
   it render to the same bytes as before.
 - `flatshade-gl`: a scene with more objects than the player holds (16,384, the captions counting as one) is refused when it
   loads, before a frame is drawn, as an invalid scene (exit 1, diagnostic `FSGL0001`) whose message names the count and the

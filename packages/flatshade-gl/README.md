@@ -266,6 +266,10 @@ node src/cli-driver.js still test/scenes/lit-pan.json --look examples/neutral-pi
 node src/cli-driver.js still test/scenes/lit-pan.json --look examples/neutral-pixel.look.json --at 0.9 --view light --out light.png
 ```
 
+In the still, the two pools also fall on the blue sky behind the emitters, and the palette snap turns those lit sky pixels
+into slate grey bands. That is not a fault: point lights have no occlusion (`points`, above), so a pool lights whatever
+lies in its reach. Where it matters, keep emitters clear of the sky or lower `points.radius`.
+
 ## Passes
 
 All at the supersampled size (the grid size with a `grid`) unless noted: scene (paints and ids of the triangles), outline (from id and depth
