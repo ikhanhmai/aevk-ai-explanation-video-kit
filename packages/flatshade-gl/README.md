@@ -24,6 +24,12 @@ are flatshade's, composited by the caller.
   scene to the same bytes everywhere (CI compares frame hashes on four systems). `flatshade-gl` is a second, opt-in
   renderer for scenes in format `flatshade/0.1` that want gradients, glow and soft edges; a project opts in with
   one line of its own configuration, and without that line nothing in this package runs.
+- **A scene the player can hold.** The player's tables have a fixed size: at most 16,384 objects (the captions count
+  as one), and in one frame at most 262,144 triangles, 65,536 faces and 1,024 gradients. Every frame carries every
+  object, so a scene with more objects is refused when it loads, before a frame is drawn, by every command (exit 1,
+  diagnostic `FSGL0001` at `/objects`): `the scene has 16385 objects; the GL player holds at most 16384`. Leave out
+  the objects that are never on screen (`flatshade check` finds them) or split the scene. A frame over one of the other
+  limits is refused when it is drawn, as an invalid scene too (`render` exit 1), with the count and the limit.
 - **What CI covers.** The look schema, the PNG codec, the report document, the frame sampling and the `reap` logic
   run on Linux with no GPU. The GPU tests run on a Mac (`npm test`), and the CI has no Mac GPU runner for them.
 
@@ -68,7 +74,7 @@ flatshade-gl render scene.json --look look.json --raw 2>report.log | ffmpeg -f r
 | Exit | Meaning |
 |---|---|
 | 0 | Every frame was written. |
-| 1 | The scene or look is invalid (the diagnostics are printed and are in the report). |
+| 1 | The scene or look is invalid (the diagnostics are printed and are in the report), or the scene is more than the player holds. |
 | 2 | The environment failed: no usable GPU, a renderer that does not match `--expect-gpu` or is a software rasteriser, Chrome missing or not the pinned version, the sentinel frame differs from its golden, a timeout, a lost WebGL context, a blank frame, or a closed output. |
 | 3 | An internal error. |
 | 64 | Bad usage. |
@@ -190,9 +196,24 @@ the multiplication is of encoded values, as everywhere in this player.
 |---|---|---|
 | `ambient` | 1 to 8 bands `{ "to": depth, "level": 0..1, "tint": colour ("#ffffff") }`, `to` rising | The ambient light of a pixel is the tint times the level of the first band whose `to` is at least the pixel's view distance (the last band beyond all of them). The bands are steps, so an object that spans a band edge shows a seam: put each plane's `to` just past it. Absent: ambient is 1. |
 | `key` | `direction` `[x, y, z]` (required; toward the light, y down, z toward the viewer), `strength` 0 to 4 (1), `wrap` 0 to 1 (0) | A key light: `strength * clamp((n . direction + wrap) / (1 + wrap), 0, 1)` added to the light. |
-| `points` | `radius` in frame heights, above 0 to 2 (0.2), `strength` 0 to 8 (1), `overrides` `{ "<object id>": { "radius", "strength" } }` | One point light for each object with `emit` above 0 that has area on screen, at the area-weighted centroid of its triangles as drawn, in the object's mean colour (a gradient counts as the mean of its stops), with a smooth falloff `(1 - (d / radius)^2)^2` in screen distance. At most 16 lights a frame: with more emitters those with the most `emit` times area are kept, equal ones in object order. No occlusion and no bounce: a light reaches a far plane as it reaches a near one. |
+| `points` | `radius` in frame heights, above 0 to 2 (0.2), `strength` 0 to 8 (1), `steps` whole number 1 to 8 (absent: smooth), `overrides` `{ "<object id>": { "radius", "strength" } }` | One point light for each object with `emit` above 0 that has area on screen, at the area-weighted centroid of its triangles as drawn, in the object's mean colour (a gradient counts as the mean of its stops), with a smooth falloff `(1 - (d / radius)^2)^2` in screen distance, or with `steps` a stepped pool (below). At most 16 lights a frame: with more emitters those with the most `emit` times area are kept, equal ones in object order. No occlusion and no bounce: a light reaches a far plane as it reaches a near one. |
 | `clamp` | above 0 to 1 | A luma ceiling for lit pixels that do not emit; anything brighter is scaled down in colour, so emitters stay the brightest thing in the frame. |
 | `contact` | `strength` 0 to 1 (0.5) | A contact shade from the `soft` objects that do not emit: the light is multiplied by `1 - strength * coverage`, where the coverage is those objects' feathered shape where they are in front. Draw the shadow under an actor as a `soft` polygon in the ground's colour (so only the shade shows), or in a darker colour (then it is darkened further). It is off in a frame with no soft object in view. |
+
+**Stepped pools.** With `points.steps` a light's falloff is rounded up to a whole step of `1 / steps` instead of
+falling off smoothly, so each pool is `steps` hard bands of even light levels around its emitter, the brightest the
+smooth peak and the outermost ending where the smooth pool ends; a pixel is never darker than with the smooth
+falloff. On a grid the light is computed once per art pixel, so every band edge is a whole art pixel. It is off by
+default, and a look without `steps` draws the bytes it drew before (the stepped code is compiled in only when asked
+for). Where pools overlap their steps add up. For example, three bands from every emitter, on a 4x grid:
+
+```json
+{
+  "format": "look-gl/0.3",
+  "grid": { "scale": 4 },
+  "light": { "ambient": [{ "to": 1000, "level": 0.5 }], "points": { "radius": 0.24, "strength": 1.1, "steps": 3 } }
+}
+```
 
 **No normals.** Format 0.1 has no surface normals, so the key light cannot shade a form. The facing it uses is that of
 the face's paint: a face with a linear gradient leans 45 degrees toward the brighter end of the gradient (the side
@@ -224,8 +245,26 @@ so the output holds only palette colours (unless grain or vignette run after the
   writes `dir/name.lut.png` and `dir/name.colours.png`, and prints one JSON line with the entry count and the `sha256` for the look.
   Distances are in Oklab, as integers (2^20 to the unit), and the mix is integer arithmetic, so a tie resolves to the lower palette
   index on every machine. A cell that holds a palette colour is represented by that colour, so each palette colour maps to itself;
-  two palette colours in one cell are reported, and the lower index wins. The kit ships only a neutral test palette
-  (`test/palettes/neutral.json`); a film's own ramps live with the film.
+  two palette colours in one cell are reported, and the lower index wins. The kit ships only neutral palettes, for tests
+  (`test/palettes/neutral.json`) and for the example below; a film's own ramps live with the film.
+
+## Example looks
+
+A look is data the caller supplies; these are neutral starting points, not a house style.
+
+| Look | Format | What it shows |
+|---|---|---|
+| [`examples/neutral-pixel.look.json`](examples/neutral-pixel.look.json) | `look-gl/0.3` | A pixel look: a 4x grid (480x270 art pixels at 1920x1080) with group snap and grid outlines, two ambient bands (warm near, cool far), a key light on painted gradients, stepped light pools of three bands from the emitters, a luma ceiling, contact shade, and a snap to a neutral 30-colour palette (five ramps of six: slate, dusk, fern, clay, lamp) with a light Bayer dither. |
+
+The palette's ramps are [`examples/neutral-pixel.ramps.json`](examples/neutral-pixel.ramps.json); its table and colours
+were built with `node scripts/build-palette-lut.js examples/neutral-pixel.ramps.json --out examples/neutral-pixel`, and
+`test/example-looks-no-gpu.test.mjs` checks that they still build to the hash in the look. To see it on the test scene
+(1920x1080, two emitters):
+
+```sh
+node src/cli-driver.js still test/scenes/lit-pan.json --look examples/neutral-pixel.look.json --at 0.9 --out still.png
+node src/cli-driver.js still test/scenes/lit-pan.json --look examples/neutral-pixel.look.json --at 0.9 --view light --out light.png
+```
 
 ## Passes
 
@@ -270,7 +309,8 @@ never falls back silently.
 `npm test` (needs the Chrome and the wasm package above, and the native `flatshade` command, which it builds with
 cargo when `target/release/flatshade` is missing; `FLATSHADE_BIN` overrides):
 
-- look schema, PNG codec, the report document, the frame sample and the `reap` logic (no GPU: `npm run test:no-gpu`);
+- look schema, PNG codec, the report document, the frame sample, the `reap` logic, the scene size guard and the example looks
+  (no GPU: `npm run test:no-gpu`);
 - the GL id pass at 1x against `flatshade still --ids --samples 1` on three scenes, at least 99.5% equal pixels per
   frame; text pixels and overlay-only stacks (see `test/support/agreement.mjs`) are left out and reported;
 - with the empty look, the interiors of opaque flat faces equal the CPU render's bytes exactly;
@@ -285,8 +325,12 @@ cargo when `target/release/flatshade` is missing; `FLATSHADE_BIN` overrides):
   are of one ramp, the committed palette still builds to its hash), a snapped frame of palette colours only, a dithered pixel that is one of two
   entries of one ramp, the matrix pattern of a flat colour, no change in a held shot with the dither on, the four draw orders over 60 frames
   with every pass on, the driver's refusal of a palette whose hash differs, point lights that change a share of the pixels and never pass the
-  clamp, ambient bands, key facing, emitters left alone, contact shade, glow that lands, the debug views, a 0.3 look without the new keys equal to
+  clamp, stepped pools (at most `steps + 1` levels, the reach of the smooth pool, never darker than it, a pure function of the frame),
+  ambient bands, key facing, emitters left alone, contact shade, glow that lands, the debug views, a 0.3 look without the new keys equal to
   the 0.1 look, and the cost with every pass on;
+- the scene size guard (`test/scene-size-guard*.test.mjs`): a scene of 16,384 objects draws, one more is refused at load by `still`, `hash`,
+  `render` and `verify-order` with the count and the limit, and a frame over the triangle capacity is an invalid scene;
+- the example looks validate and their palettes build to their hashes (`test/example-looks-no-gpu.test.mjs`);
 - the cost of every pass on a 400-object 1920x1080 scene (`FLATSHADE_GL_FRAME_BUDGET_MS`, default 25);
 - the command line: hash lines, stills, exit codes;
 - the capture driver: output size and bytes against the player's own hashes, `--frames`, reloads, the sentinel,
