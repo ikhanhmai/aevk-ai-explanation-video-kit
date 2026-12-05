@@ -5,6 +5,7 @@
 // face, entity and paint tables are refilled from the face words and the JSON tables. Nothing about
 // a program, texture size or buffer size depends on the time asked for.
 import * as THREE from "three";
+import { MAX_OBJECTS } from "/src/scene-size-guard.js";
 
 export const TEX_WIDTH = 1024; // must match TEX_WIDTH in common.glsl
 const FLOATS_PER_VERTEX = 7;   // x y z w u v face
@@ -12,10 +13,11 @@ const FLOATS_PER_VERTEX = 7;   // x y z w u v face
 /** The most point lights a frame carries (the light pass has a fixed array of this size). */
 export const MAX_POINT_LIGHTS = 16;
 
+/** What one frame may hold. A scene with more entities is refused at load (src/scene-size-guard.js); the rest per frame. */
 export const CAPACITY = {
   triangles: 1 << 18,
   faces: 1 << 16,
-  entities: 1 << 14,
+  entities: MAX_OBJECTS,
   paints: 1 << 10,
 };
 
@@ -41,6 +43,7 @@ const hexToRgb = (hex) => [
   parseInt(hex.slice(5, 7), 16) / 255,
 ];
 
+/** The Node side reads this message as an invalid scene (TOO_HEAVY in src/scene-size-guard.js): keep the two in step. */
 function tooMany(what, count, capacity) {
   return new Error(`the frame has ${count} ${what}; the player holds at most ${capacity}`);
 }

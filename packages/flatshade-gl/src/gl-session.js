@@ -2,6 +2,7 @@
 import { launchChrome } from "./browser-launch.js";
 import { startPageServer } from "./page-server.js";
 import { resolveLookAssets, PaletteError } from "./palette-assets.js";
+import { TOO_HEAVY } from "./scene-size-guard.js";
 
 /** A scene or look the player refused, or a GPU that cannot be used. `kind` says which. */
 export class SessionError extends Error {
@@ -12,6 +13,20 @@ export class SessionError extends Error {
     this.details = details;
   }
 }
+
+/**
+ * An error from the page that refuses a frame over one of the player's capacities (triangles, faces or gradients in
+ * one frame), as an invalid scene whose message names the count and the limit; null for any other error. The object
+ * count is checked when the scene loads and comes back as the scene's own diagnostic instead.
+ */
+export function tooHeavyError(e) {
+  const m = TOO_HEAVY.exec(String(e?.message ?? ""));
+  return m ? new SessionError("scene", m[0], []) : null;
+}
+
+/** The SessionError of a scene the page refused: its own message (the scene size guard) or the count of diagnostics. */
+export const sceneRefused = (result) =>
+  new SessionError("scene", result.message ?? `the scene is invalid (${result.diagnostics.length} problem(s))`, result.diagnostics);
 
 /**
  * The palette images a look names (null for a look without a palette), read from `lookDir` and checked against the
@@ -54,14 +69,12 @@ export async function openSession({ sceneText, lookJson, size = null, lookDir = 
     try {
       result = await page.evaluate((args) => window.glPlayer.init(args), { sceneText, lookJson, size, assets });
     } catch (e) {
-      throw new SessionError("page", `the player failed to start: ${e.message}`, { pageErrors });
+      throw tooHeavyError(e) ?? new SessionError("page", `the player failed to start: ${e.message}`, { pageErrors });
     }
     if (!result.ok && result.kind === "look") {
       throw new SessionError("look", result.problems.map((p) => `${p.pointer || "/"}: ${p.message}`).join("\n"), result.problems);
     }
-    if (!result.ok) {
-      throw new SessionError("scene", `the scene is invalid (${result.diagnostics.length} problem(s))`, result.diagnostics);
-    }
+    if (!result.ok) throw sceneRefused(result);
     if (!rendererPattern().test(result.info.renderer)) {
       throw new SessionError("gpu", `the GPU is "${result.info.renderer}", which does not match ${rendererPattern()}; frames would not be reproducible`);
     }

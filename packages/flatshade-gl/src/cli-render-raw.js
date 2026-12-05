@@ -14,7 +14,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { LOOK_FORMAT } from "./look-schema-validate.js";
-import { SessionError, lookAssetsFor } from "./gl-session.js";
+import { SessionError, lookAssetsFor, tooHeavyError } from "./gl-session.js";
 import { lookHashInput } from "./palette-assets.js";
 import { openCaptureSession, EnvironmentError, DEFAULT_EXPECT_GPU } from "./capture-session.js";
 import { runSentinel } from "./sentinel-check.js";
@@ -281,7 +281,8 @@ export async function renderRaw(argv, io = { stdout: process.stdout, stderr: pro
     cancelRun();
     if (opts.hashes) writeFileSync(opts.hashes, state.hashes.map((h, i) => `${first + i} ${h}`).join("\n") + "\n");
   } catch (e) {
-    const error = state.abort ?? e;
+    // a frame over one of the player's capacities is the scene's fault (exit 1), wherever it was drawn
+    const error = state.abort ?? tooHeavyError(e) ?? e;
     if (terminationSignal()) {
       // the browser was stopped on purpose, so what failed in the main flow is only the effect
       exit = { code: 128 + terminationSignal(), reason: "signal" };

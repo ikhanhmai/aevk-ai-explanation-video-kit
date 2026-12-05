@@ -3,7 +3,7 @@
 // commands; this one also hands out the page so the driver can watch the context and reload it.
 import { launchChrome, BrowserLaunchError } from "./browser-launch.js";
 import { startPageServer } from "./page-server.js";
-import { SessionError } from "./gl-session.js";
+import { SessionError, sceneRefused, tooHeavyError } from "./gl-session.js";
 import { CAPTURE_PAGE_SOURCE } from "./capture-page-source.js";
 
 /**
@@ -73,11 +73,13 @@ export async function openCaptureSession({
         result = await withTimeout(page.evaluate((args) => window.glPlayer.init(args), { sceneText, lookJson, size, assets }), loadTimeoutMs, "timeout", "loading the scene");
       } catch (e) {
         if (e instanceof EnvironmentError) throw e;
+        const heavy = tooHeavyError(e);
+        if (heavy) throw heavy;
         if (/WebGL2|EXT_color_buffer_float|context/i.test(e.message)) throw new EnvironmentError("gpu", `no usable WebGL2 context: ${e.message}`);
         throw new SessionError("page", `the player failed to start: ${e.message}`, { pageErrors });
       }
       if (!result.ok && result.kind === "look") throw new SessionError("look", result.problems.map((p) => `${p.pointer || "/"}: ${p.message}`).join("\n"), result.problems);
-      if (!result.ok) throw new SessionError("scene", `the scene is invalid (${result.diagnostics.length} problem(s))`, result.diagnostics);
+      if (!result.ok) throw sceneRefused(result);
       state.info = result.info;
       state.renderer = result.info.renderer;
       if (!allowSoftware && SOFTWARE_RENDERER.test(state.renderer)) {

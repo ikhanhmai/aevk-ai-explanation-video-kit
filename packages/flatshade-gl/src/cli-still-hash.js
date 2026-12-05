@@ -13,7 +13,7 @@ import { mkdirSync, readFileSync, writeFileSync, existsSync, statSync } from "no
 import { basename, dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { LOOK_FORMAT, VIEWS } from "./look-schema-validate.js";
-import { openSession, SessionError } from "./gl-session.js";
+import { openSession, SessionError, tooHeavyError } from "./gl-session.js";
 import { encodeIds } from "./png-codec.js";
 
 class UsageError extends Error {}
@@ -209,7 +209,8 @@ export async function main(argv) {
       await session.close();
     }
     return 0;
-  } catch (e) {
+  } catch (raw) {
+    const e = tooHeavyError(raw) ?? raw;
     if (e instanceof UsageError) {
       console.error(`flatshade-gl: ${e.message}\n${USAGE}`);
       return 2;

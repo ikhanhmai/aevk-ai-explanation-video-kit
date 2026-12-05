@@ -13,7 +13,7 @@ import { readFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { pathToFileURL } from "node:url";
 import { LOOK_FORMAT } from "./look-schema-validate.js";
-import { SessionError, lookAssetsFor } from "./gl-session.js";
+import { SessionError, lookAssetsFor, tooHeavyError } from "./gl-session.js";
 import { openCaptureSession, EnvironmentError } from "./capture-session.js";
 import { installCleanupHandlers, terminationSignal } from "./process-group-cleanup.js";
 import { sha256Hex } from "./run-report.js";
@@ -119,8 +119,9 @@ export async function verifyOrder(argv, out = process.stdout, err = process.stde
     };
     out.write(JSON.stringify(document, null, 2) + "\n");
     return document.identical ? 0 : 2;
-  } catch (e) {
+  } catch (raw) {
     if (terminationSignal()) return 128 + terminationSignal();
+    const e = tooHeavyError(raw) ?? raw;
     if (e instanceof UsageError) err.write(`flatshade-gl: ${e.message}\n${USAGE}\n`);
     else if (e instanceof SessionError && (e.kind === "scene" || e.kind === "look")) {
       err.write(`flatshade-gl: ${e.message}\n`);

@@ -1,6 +1,7 @@
 // The page's interface for the Node side: load a scene and a look, then ask for frames.
 //
-//   await glPlayer.init({ sceneText, lookJson, size })   scene diagnostics or look problems come back as data
+//   await glPlayer.init({ sceneText, lookJson, size })   scene diagnostics or look problems come back as data (a scene
+//                                                         with more objects than the player holds is one of them)
 //   glPlayer.setView(name)                                the debug view later draws show ("final" is the picture)
 //   glPlayer.seek(t, frameIndex)                          draws the frame to the canvas; a pure function of its arguments
 //   glPlayer.readPixels()                                 RGBA bytes of the last frame, top row first
@@ -14,6 +15,7 @@
 import * as THREE from "three";
 import wasmInit, { load } from "/wasm/flatshade_wasm.js";
 import { validateLook, gridProblems, LookError, VIEWS } from "/src/look-schema-validate.js";
+import { sceneSizeProblems, sceneSizeMessage } from "/src/scene-size-guard.js";
 import { loadShaders, buildPassGraph } from "./pass-graph-builder.js";
 
 THREE.ColorManagement.enabled = false;
@@ -57,6 +59,15 @@ async function init({ sceneText, lookJson, size, assets = null }) {
     handle.free();
     return { ok: false, kind: "look", problems: sizeProblems };
   }
+  // Every frame carries every object, so the first frame's entity table is the scene's: a scene the player cannot
+  // hold is refused now, before any GPU work, naming the count and the limit.
+  handle.geometry(0, width, height);
+  const entities = JSON.parse(handle.tables_json()).entities;
+  const heavy = sceneSizeProblems(entities);
+  if (heavy.length) {
+    handle.free();
+    return { ok: false, kind: "scene", message: sceneSizeMessage(entities.length), diagnostics: heavy };
+  }
 
   const canvas = document.createElement("canvas");
   canvas.width = width;
@@ -74,8 +85,7 @@ async function init({ sceneText, lookJson, size, assets = null }) {
   if (!gl.getExtension("EXT_color_buffer_float")) throw new Error("EXT_color_buffer_float is not available");
 
   // Whether an object is soft does not change over time, so the soft-edge resources are decided now.
-  handle.geometry(0, width, height);
-  const hasSoft = JSON.parse(handle.tables_json()).entities.some((e) => e.soft > 0);
+  const hasSoft = entities.some((e) => e.soft > 0);
   const shaders = await loadShaders();
   const graph = buildPassGraph({ renderer, look, shaders, width, height, hasSoft, assets });
 
