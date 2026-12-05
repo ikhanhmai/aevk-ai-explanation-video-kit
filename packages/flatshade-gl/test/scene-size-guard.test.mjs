@@ -1,10 +1,10 @@
 // GPU tests of the scene size guard: a scene with more objects than the player holds is refused when it loads, by
 // every command, naming the count and the limit, before a frame is drawn; a scene at the limit draws; a frame over
 // the triangle capacity is an invalid scene too. Need the pinned Chrome for Testing and a Metal GPU (see README).
-import test, { afterEach } from "node:test";
+import test, { after, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { looks, withSession, glIds } from "./support/session-helpers.mjs";
@@ -47,6 +47,8 @@ const overLimit = file("over-limit.json", trianglesScene(MAX_OBJECTS + 1));
 afterEach(() => {
   assert.deepEqual(anyDriverChrome(), [], "a browser was left running");
 });
+
+after(() => rmSync(dir, { recursive: true, force: true }));
 
 test(`a scene of ${MAX_OBJECTS} objects, the most the player holds, loads and draws`, async () => {
   await withSession({ sceneText: trianglesScene(MAX_OBJECTS), look: looks.empty }, async (s) => {
