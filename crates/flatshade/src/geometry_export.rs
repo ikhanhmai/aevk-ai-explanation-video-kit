@@ -128,6 +128,14 @@ pub struct FrameGeometry {
     pub entities: Vec<GeomEntity>,
     /// The gradients of this frame.
     pub paints: Vec<GeomPaint>,
+    /// Per entity (parallel to `entities`), the screen point in pixels, `y` down, that the
+    /// object's rigid motion carries: the pivot of its outermost group for an object that follows
+    /// a group, else the world origin moved to the object's own depth (so that a camera move
+    /// shifts every object at one depth alike). `None` for the captions, a label, an object
+    /// without triangles, or a point behind the camera. A renderer that draws on a coarse grid
+    /// rounds it to the grid and shifts the whole object by the same amount, so that rigid
+    /// motion moves whole pixels. Not part of [`FrameGeometry::tables_json`].
+    pub anchors: Vec<Option<[f64; 2]>>,
 }
 
 impl FrameGeometry {
@@ -314,6 +322,9 @@ impl GeometryExporter {
             }
             out.entities.push(ent);
         }
+        out.anchors.clear();
+        out.anchors.extend_from_slice(&r.anchors);
+        out.anchors.resize(out.entities.len(), None);
     }
 }
 

@@ -6,6 +6,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { renderRaw, isBlankFrame } from "../src/cli-render-raw.js";
 import { encodeRgba } from "../src/png-codec.js";
+import { sceneRefused } from "../src/gl-session.js";
+import { sceneSizeMessage, sceneSizeProblems } from "../src/scene-size-guard.js";
 
 const W = 2;
 const H = 2;
@@ -88,4 +90,28 @@ test("only a uniform frame asks the id pass", async () => {
   assert.equal(await isBlankFrame(uniform, entities(true)), false);
   assert.equal(await isBlankFrame(uniform, entities(false)), true);
   assert.equal(asked, 2);
+});
+
+test("a scene the player cannot hold exits 1 as an invalid scene, with the count, the limit and the diagnostic in the report", async () => {
+  const session = fakeSession({ frames: 8, png: () => mixedPng(), idPass: () => "AQ==" });
+  const entities = Array.from({ length: 16400 }, (_, i) => ({ id: `o${i}`, kind: "polygon" }));
+  session.loadScene = async () => {
+    throw sceneRefused({ ok: false, kind: "scene", message: sceneSizeMessage(entities.length), diagnostics: sceneSizeProblems(entities) });
+  };
+  const { code, out, err, report } = await run(session);
+  assert.equal(code, 1);
+  assert.equal(out.chunks.length, 0, "no frame is written");
+  assert.equal(report.exit.reason, "invalid-scene");
+  assert.equal(report.exit.message, "the scene has 16400 objects; the GL player holds at most 16384");
+  assert.equal(report.exit.diagnostics[0].code, "FSGL0001");
+  assert.match(err.text, /FSGL0001 \/objects: found "16400 objects"/);
+});
+
+test("a frame over the player's triangle capacity, met while drawing, exits 1 as an invalid scene and names the count and the limit", async () => {
+  const session = fakeSession({ frames: 8, png: () => mixedPng(), idPass: () => "AQ==" });
+  session.capture = () => Promise.reject(new Error("Evaluation failed: Error: the frame has 300000 triangles; the player holds at most 262144"));
+  const { code, report } = await run(session);
+  assert.equal(code, 1);
+  assert.equal(report.exit.reason, "invalid-scene");
+  assert.equal(report.exit.message, "the frame has 300000 triangles; the player holds at most 262144");
 });

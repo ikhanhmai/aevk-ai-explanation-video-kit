@@ -1,6 +1,10 @@
 // Marks the pixels next to a face boundary, like the CPU rasteriser marks both samples of every
 // adjacent pair whose ids differ. The pair belongs to the nearer of the two faces, and draws only
 // when that face's object has an outline; a decal without an outline therefore draws none.
+// On a pixel grid (PIXEL_GRID defined) only the pixel on the far side of the boundary is marked, so
+// that a line of one art pixel lies outside the nearer face, as a sprite's outline lies outside its
+// silhouette. At equal depth the face drawn later (the higher number: a decal over its object) is
+// the nearer one, so a decal without an outline draws none.
 // Output 0: owner entity number in red (low byte) and green (high byte), blue 1 when marked.
 // Output 1: the owner's view distance in red, so that where two lines overlap equally the nearer wins.
 uniform sampler2D tId;
@@ -36,6 +40,10 @@ void main() {
     if (other == face) continue;
     float otherDepth = texelFetch(tDepth, q, 0).r;
     bool otherNearer = otherDepth < depth;
+#ifdef PIXEL_GRID
+    if (!(otherNearer || (otherDepth == depth && other > face))) continue;
+    otherNearer = true;
+#endif
     int nearerEntity = entityOfFace(otherNearer ? other : face);
     float nearerDepth = otherNearer ? otherDepth : depth;
     if (outlined(nearerEntity) && nearerDepth < ownerDepth) {

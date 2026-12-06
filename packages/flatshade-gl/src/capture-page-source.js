@@ -14,7 +14,13 @@ export const CAPTURE_PAGE_SOURCE = `(() => {
     '    oc.getContext("2d").drawImage(bmp, 0, 0);',
     '    bmp.close();',
     '    const blob = await oc.convertToBlob({ type: "image/png" });',
-    '    const r = await fetch(sink + "?name=frame-" + frame, { method: "POST", body: blob });',
+    // A network error (not an HTTP answer) is retried twice: Chrome may reuse a keep-alive socket the server is
+    // just closing. The upload is idempotent, since the sink keeps the last body for each name.
+    '    let r;',
+    '    for (let attempt = 0; ; attempt++) {',
+    '      try { r = await fetch(sink + "?name=frame-" + frame, { method: "POST", body: blob }); break; }',
+    '      catch (netErr) { if (attempt >= 2) throw netErr; }',
+    '    }',
     '    if (!r.ok) throw new Error("sink answered " + r.status);',
     '    postMessage({ frame });',
     '  } catch (err) { postMessage({ frame, error: String(err && err.message || err) }); }',

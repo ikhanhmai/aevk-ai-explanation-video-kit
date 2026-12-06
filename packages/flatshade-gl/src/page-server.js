@@ -64,6 +64,10 @@ export function startPageServer() {
   });
   return new Promise((resolveStart, reject) => {
     server.once("error", reject);
+    // Keep idle sockets well past a slow frame (a long draw or an id pass), so the browser seldom reuses one the
+    // server is closing; the workers also retry a failed upload.
+    server.keepAliveTimeout = 60_000;
+    server.headersTimeout = 65_000;
     server.listen(0, "127.0.0.1", () => {
       resolveStart({
         url: `http://127.0.0.1:${server.address().port}/?sink=${token}`,

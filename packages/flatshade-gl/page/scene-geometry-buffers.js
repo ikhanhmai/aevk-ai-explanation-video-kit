@@ -5,14 +5,19 @@
 // face, entity and paint tables are refilled from the face words and the JSON tables. Nothing about
 // a program, texture size or buffer size depends on the time asked for.
 import * as THREE from "three";
+import { MAX_OBJECTS } from "/src/scene-size-guard.js";
 
 export const TEX_WIDTH = 1024; // must match TEX_WIDTH in common.glsl
 const FLOATS_PER_VERTEX = 7;   // x y z w u v face
 
+/** The most point lights a frame carries (the light pass has a fixed array of this size). */
+export const MAX_POINT_LIGHTS = 16;
+
+/** What one frame may hold. A scene with more entities is refused at load (src/scene-size-guard.js); the rest per frame. */
 export const CAPACITY = {
   triangles: 1 << 18,
   faces: 1 << 16,
-  entities: 1 << 14,
+  entities: MAX_OBJECTS,
   paints: 1 << 10,
 };
 
@@ -38,6 +43,7 @@ const hexToRgb = (hex) => [
   parseInt(hex.slice(5, 7), 16) / 255,
 ];
 
+/** The Node side reads this message as an invalid scene (TOO_HEAVY in src/scene-size-guard.js): keep the two in step. */
 function tooMany(what, count, capacity) {
   return new Error(`the frame has ${count} ${what}; the player holds at most ${capacity}`);
 }
@@ -71,6 +77,96 @@ export class SceneGeometryBuffers {
     this.lastFaceWords = new Uint32Array(0);
     /** Facts of the last frame: tables, counts, the widest outline and softest object. */
     this.frame = null;
+    /** Whole-pixel offsets per entity number (x, y), for a look with a snapping grid. */
+    this.snapOffsets = new Float64Array((CAPACITY.entities + 1) * 2);
+    /** Per entity number: screen area, area-weighted centroid x and y and colour r g b, summed over the entity's triangles. */
+    this.emitSums = new Float64Array((CAPACITY.entities + 1) * 6);
+  }
+
+  /**
+   * The point lights of the frame: one per emitting object (emit above 0) that has area on screen, at
+   * the area-weighted centroid of its triangles as drawn (after any grid snap), in the object's mean
+   * face colour (a gradient face counts as the mean of its stops). When more than MAX_POINT_LIGHTS
+   * emit, those with the most emitting area (emit times area) are kept, equal ones by object order.
+   * A pure function of the frame. Each light is { entity, id, x, y, rgb, emit, area }, x and y in output pixels, y down.
+   */
+  pointLights(tables, triangles, triFaces, faceWords) {
+    const sums = this.emitSums;
+    const count = tables.entities.length;
+    sums.fill(0, 0, (count + 1) * 6);
+    const v = this.vertexData;
+    const stopMean = tables.paints.map((p) => {
+      const mean = [0, 0, 0];
+      for (const [, colour] of p.stops) hexToRgb(colour).forEach((c, k) => (mean[k] += c / p.stops.length));
+      return mean;
+    });
+    for (let i = 0; i < triangles; i++) {
+      const w = triFaces[i] * 5;
+      const e = faceWords[w];
+      if (e === 0 || !(tables.entities[e - 1].emit > 0)) continue;
+      const o = i * 3 * FLOATS_PER_VERTEX;
+      const [x0, y0, x1, y1, x2, y2] = [v[o], v[o + 1], v[o + FLOATS_PER_VERTEX], v[o + FLOATS_PER_VERTEX + 1], v[o + 2 * FLOATS_PER_VERTEX], v[o + 2 * FLOATS_PER_VERTEX + 1]];
+      const area = Math.abs((x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0)) / 2;
+      if (!(area > 0)) continue;
+      const paint = faceWords[w + 4];
+      const rgb = paint > 0 ? stopMean[paint - 1] : hexToRgb(`#${(faceWords[w + 1] & 0xffffff).toString(16).padStart(6, "0")}`);
+      const at = e * 6;
+      sums[at] += area;
+      sums[at + 1] += (area * (x0 + x1 + x2)) / 3;
+      sums[at + 2] += (area * (y0 + y1 + y2)) / 3;
+      for (let k = 0; k < 3; k++) sums[at + 3 + k] += area * rgb[k];
+    }
+    const lights = [];
+    for (let e = 1; e <= count; e++) {
+      const at = e * 6;
+      const area = sums[at];
+      if (!(area > 0)) continue;
+      lights.push({
+        entity: e, id: tables.entities[e - 1].id, emit: tables.entities[e - 1].emit, area,
+        x: sums[at + 1] / area, y: sums[at + 2] / area, rgb: [sums[at + 3] / area, sums[at + 4] / area, sums[at + 5] / area],
+      });
+    }
+    lights.sort((a, b) => b.emit * b.area - a.emit * a.area || a.entity - b.entity);
+    return lights.slice(0, MAX_POINT_LIGHTS);
+  }
+
+  /**
+   * On a pixel grid of `n` output pixels, the offset that moves each entity's anchor onto the grid,
+   * written into `snapOffsets` by entity number (0, the background, never moves). `group`: the
+   * anchor the geometry export gives (the outermost group's pivot, or the object's depth plane
+   * under the camera), so every object of a group moves by the same whole pixels. `object`: the
+   * top-left corner of the object's own triangles. An entity without an anchor is not moved. A pure
+   * function of the frame: nothing is kept from the frame before.
+   */
+  computeSnap(handle, mode, n, triangles, vertices, triFaces, faceWords, entityCount) {
+    const off = this.snapOffsets;
+    off.fill(0, 0, (entityCount + 1) * 2);
+    const anchor = new Float64Array((entityCount + 1) * 2).fill(NaN);
+    if (mode === "group") {
+      const a = handle.anchors();
+      for (let e = 0; e < entityCount; e++) {
+        anchor[(e + 1) * 2] = a[e * 2];
+        anchor[(e + 1) * 2 + 1] = a[e * 2 + 1];
+      }
+    } else {
+      for (let i = 0; i < triangles; i++) {
+        const e = faceWords[triFaces[i] * 5];
+        for (let k = 0; k < 3; k++) {
+          const src = (i * 3 + k) * 6;
+          for (let c = 0; c < 2; c++) {
+            const v = vertices[src + c];
+            const at = e * 2 + c;
+            if (!(anchor[at] <= v)) anchor[at] = v; // NaN (none yet) or larger
+          }
+        }
+      }
+    }
+    for (let e = 1; e <= entityCount; e++) {
+      for (let c = 0; c < 2; c++) {
+        const v = anchor[e * 2 + c];
+        if (Number.isFinite(v)) off[e * 2 + c] = Math.round(v / n) * n - v;
+      }
+    }
   }
 
   /**
@@ -89,10 +185,28 @@ export class SceneGeometryBuffers {
     if (faceCount > CAPACITY.faces) throw tooMany("faces", faceCount, CAPACITY.faces);
     if (tables.entities.length > CAPACITY.entities) throw tooMany("objects", tables.entities.length, CAPACITY.entities);
     if (tables.paints.length > CAPACITY.paints) throw tooMany("gradients", tables.paints.length, CAPACITY.paints);
+    const grid = this.look.grid;
+    const snap = Boolean(grid && grid.snap !== "off");
+    if (snap) this.computeSnap(handle, grid.snap, grid.scale, triangles, vertices, triFaces, faceWords, tables.entities.length);
+    const off = this.snapOffsets;
 
-    // Vertices: the export's six floats plus the face of the triangle, fully rewritten.
+    // Vertices: the export's six floats plus the face of the triangle, fully rewritten; on a
+    // snapping grid x and y move by their entity's whole-pixel offset.
     const out = this.vertexData;
     for (let i = 0; i < triangles; i++) {
+      if (snap) {
+        const e = faceWords[triFaces[i] * 5];
+        const [ox, oy] = [off[e * 2], off[e * 2 + 1]];
+        for (let k = 0; k < 3; k++) {
+          const src = (i * 3 + k) * 6;
+          const dst = (i * 3 + k) * FLOATS_PER_VERTEX;
+          out[dst] = vertices[src] + ox;
+          out[dst + 1] = vertices[src + 1] + oy;
+          for (let c = 2; c < 6; c++) out[dst + c] = vertices[src + c];
+          out[dst + 6] = triFaces[i];
+        }
+        continue;
+      }
       for (let k = 0; k < 3; k++) {
         const src = (i * 3 + k) * 6;
         const dst = (i * 3 + k) * FLOATS_PER_VERTEX;
@@ -183,7 +297,8 @@ export class SceneGeometryBuffers {
     });
     this.paintTex.needsUpdate = true;
 
-    this.frame = { tables, triangles, overlayStart, maxOutlinePx, maxSoftPx, width: tables.width, height: tables.height };
+    const lights = this.look.light?.points ? this.pointLights(tables, triangles, triFaces, faceWords) : [];
+    this.frame = { tables, triangles, overlayStart, maxOutlinePx, maxSoftPx, lights, width: tables.width, height: tables.height };
     return this.frame;
   }
 

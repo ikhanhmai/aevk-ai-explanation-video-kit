@@ -2,6 +2,11 @@
 // width. The line that reaches deepest into the pixel (half width minus distance) wins, and the
 // coverage is that reach limited to one pixel, so a pixel at the edge of a line is partly covered;
 // a marked pixel sits half a pixel from the boundary. Equal reach goes to the line nearer the camera.
+//
+// On a pixel grid (PIXEL_GRID defined, the scale in output pixels) a line has no partial pixels: its
+// width is the object's width in art pixels, rounded, at least 1, and a pixel is the line's when it
+// is less than that width minus a half from a marked pixel, which is the first pixel outside the
+// nearer face. The same winner rule applies.
 uniform sampler2D tColour;
 uniform sampler2D tMask;
 uniform sampler2D tNear;
@@ -26,9 +31,15 @@ void main() {
       if (m.b < 0.5) continue;
       int entity = int(m.r * 255.0 + 0.5) + (int(m.g * 255.0 + 0.5) << 8);
       vec4 style = texelFetch(tEntities, texelOf((entity - 1) * 2 + 1), 0);
+#ifdef PIXEL_GRID
+      float reach = max(1.0, floor(style.w / float(PIXEL_GRID) + 0.5)) - 0.5 - length(vec2(dx, dy));
+      if (reach < 0.0) continue;
+      reach += 1.0; // above 0 for every pixel the line covers
+#else
       float half_ = 0.5 * style.w * uSsaa;
       float reach = half_ - length(vec2(dx, dy));
       if (reach <= 0.0) continue;
+#endif
       float dist = texelFetch(tNear, q, 0).x;
       // The line that reaches deepest into this pixel wins; equal reach goes to the one nearer the camera.
       if (reach > best + 1e-4 || (reach >= best - 1e-4 && dist < bestDist)) {
@@ -38,5 +49,9 @@ void main() {
       }
     }
   }
+#ifdef PIXEL_GRID
+  oColour = vec4(best > 0.0 ? line : base, 1.0);
+#else
   oColour = vec4(mix(base, line, clamp(best, 0.0, 1.0)), 1.0);
+#endif
 }

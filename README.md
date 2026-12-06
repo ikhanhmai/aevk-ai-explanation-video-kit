@@ -29,6 +29,54 @@ check has an exit code.
 
 Only the rendering, caption, lint and assembly steps exist today.
 
+## Demo: one film, two styles
+
+A narrated 8-minute film about the coho salmon life cycle, drawn twice from the same script, voice and word
+timings: once in a flat vector style and once in a pixel-art style.
+
+- Watch the pixel version: [coho-salmon-pixel.mp4](https://github.com/ikhanhmai/aevk-ai-explanation-video-kit/releases/tag/demo-coho-pixel)
+  (1920x1080, 30 fps, 8 min 16 s).
+
+<p align="center">
+  <img src="docs/coho-flat-vs-pixel.png" width="800" alt="Three moments of the coho film: flat vector style on the left, pixel style on the right, same labels and captions">
+</p>
+
+Left: flat vector (`flatshade`, CPU). Right: pixel art (`flatshade-gl`, GPU, a pixel look). Same labels, same
+captions, same timing.
+
+How the film was made:
+
+- Every frame comes from code: a JSON scene with a timeline that is tied to the spoken words. No AI image or video
+  model draws any frame.
+- The pixel style renders on the local GPU (Apple Metal through headless Chrome, WebGL2), with no network access.
+- Each frame is a pure function of its time: two renders, or one render in four frame orders, give the same bytes.
+- A chapter that is too big for the GPU player is drawn in parts and joined into one segment, frame-exact.
+- Each chapter (24 to 66 s) is a separate segment; the film is the segments joined with one audio mix, and the
+  joined file is checked frame by frame against the segments.
+- Checks with exit codes: caption zone, label timing against the words, lint of the finished file, golden frames.
+
+The script writing, the chapter scenes for this film and the film pipeline are not in this repository yet. This
+repository has the renderers and the checks they use.
+
+### Pick a style
+
+The same scene file renders in either style. The style is a choice at render time:
+
+```sh
+# Flat vector style (CPU, the default)
+flatshade render scene.json --raw | ffmpeg -f rawvideo -pix_fmt rgba -s 1920x1080 -r 30 -i - flat.mp4
+
+# Pixel style (GPU): add a pixel look file
+node packages/flatshade-gl/src/cli-driver.js render scene.json \
+  --look packages/flatshade-gl/examples/neutral-pixel.look.json --raw \
+  | ffmpeg -f rawvideo -pix_fmt rgba -s 1920x1080 -r 30 -i - pixel.mp4
+```
+
+The look file sets the pixel grid (for example 480x270 art pixels shown at 4x), the palette with its ramps and
+dither, the light (ambient bands, optional stepped light pools) and the outlines. Leave out `--look`, or use
+`flatshade`, to keep the flat style. See [`packages/flatshade-gl`](packages/flatshade-gl) for every look option,
+the setup of the bundled Chrome, and the determinism rules.
+
 ## What works today
 
 The repository is a Cargo workspace of four crates. Each has its own README with every command,

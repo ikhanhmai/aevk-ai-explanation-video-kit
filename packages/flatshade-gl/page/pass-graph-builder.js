@@ -8,18 +8,48 @@
 // Pass order, all at the supersampled resolution unless noted:
 //   1 scene     paints and ids of the triangles (and, when objects are soft, a second scene without them)
 //   2 outline   lines from the id and depth edges, in the colour and width of the object in front
-//   3 feather   soft objects: blur their edges against what is behind (output resolution), then haze
-//   4 bloom     the emit mask, a fixed mip chain
-//   5 grade     bloom added, key light, saturation, curve, vignette
-//   6 resolve   box filter to the output size, then grain, to the canvas
+//   3 feather   soft objects: blur their edges against what is behind (output resolution)
+//   4 light     ambient by depth band, key, point lights from the emitting objects, contact shade, luma clamp
+//   5 haze      colour pulled toward the haze colour with the view distance
+//   6 bloom     the emit mask, a fixed mip chain
+//   7 grade     bloom added (some of it landing on surfaces), key light, saturation, curve, vignette
+//   8 snap      with a palette: every pixel to a palette colour, an ordered dither between two entries of one ramp
+//   9 resolve   box filter to the output size, then grain, to the canvas
+//
+// A look's `view` (stills only) shows an attachment or an intermediate instead of the final frame.
+
+// With a `grid` (look-gl/0.2) every pass above runs on a pixel grid of the output size divided by
+// the grid scale, at one sample per pixel, and the last pass, present, shows it by nearest
+// neighbour at exactly that scale (grain and vignette there too when the look asks for them after
+// the upscale). The grid passes are compiled with PIXEL_GRID defined; without a grid the shader
+// sources, and so the bytes of a frame, are those of a look without the grid keys.
 import * as THREE from "three";
-import { SceneGeometryBuffers } from "./scene-geometry-buffers.js";
+import { VIEWS } from "/src/look-schema-validate.js";
+import { SceneGeometryBuffers, MAX_POINT_LIGHTS } from "./scene-geometry-buffers.js";
 
 const SHADER_FILES = [
   "common", "fullscreen.vert", "scene.vert", "scene.frag", "outline-mask.frag", "outline-draw.frag",
   "feather-prep.frag", "feather-blur.frag", "feather-composite.frag", "haze.frag",
-  "bloom-bright.frag", "bloom-down.frag", "bloom-up.frag", "grade.frag", "resolve.frag",
+  "bloom-bright.frag", "bloom-down.frag", "bloom-up.frag", "grade.frag", "resolve.frag", "grid-present.frag",
+  "light.frag", "palette-snap.frag", "debug-view.frag",
 ];
+
+/** A palette image as a texture read by exact fetches only: bytes as given, no filtering, no colour management. */
+function bytesTexture(base64, width, height) {
+  const raw = atob(base64);
+  const data = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) data[i] = raw.charCodeAt(i);
+  if (data.length !== width * height * 4) throw new Error(`a palette image has ${data.length} bytes, not ${width}x${height} RGBA`);
+  const tex = new THREE.DataTexture(data, width, height, THREE.RGBAFormat, THREE.UnsignedByteType);
+  tex.minFilter = THREE.NearestFilter;
+  tex.magFilter = THREE.NearestFilter;
+  tex.generateMipmaps = false;
+  tex.flipY = false;
+  tex.premultiplyAlpha = false;
+  tex.colorSpace = THREE.NoColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
 
 /** Fetches the GLSL sources next to the page. */
 export async function loadShaders(baseUrl = "/shaders/") {
@@ -84,13 +114,20 @@ function curveTable(points) {
  * @param {number} args.width                  Output width in pixels.
  * @param {number} args.height                 Output height in pixels.
  * @param {boolean} args.hasSoft               Whether any object of the scene is soft (static per scene).
+ * @param {object|null} args.assets            The palette images (base64 RGBA) when the look has a `palette`.
  */
-export function buildPassGraph({ renderer, look, shaders, width, height, hasSoft }) {
+export function buildPassGraph({ renderer, look, shaders, width, height, hasSoft, assets = null }) {
   const gl = renderer.getContext();
-  const ssaa = look.ssaa;
-  const sw = width * ssaa;
-  const sh = height * ssaa;
+  const grid = look.grid;
+  // n output pixels to an art pixel; iw x ih is the size every pass works at before the last one
+  const n = grid ? grid.scale : 1;
+  const iw = width / n;
+  const ih = height / n;
+  const ssaa = look.ssaa; // 1 with a grid
+  const sw = iw * ssaa;
+  const sh = ih * ssaa;
   const buffers = new SceneGeometryBuffers(look);
+  const gridDefines = grid ? { PIXEL_GRID: n } : {};
   const camera = new THREE.Camera();
 
   // ---- materials
@@ -146,7 +183,7 @@ export function buildPassGraph({ renderer, look, shaders, width, height, hasSoft
     renderer.setRenderTarget(target);
     renderer.render(fsScene, camera);
   };
-  const post = (frag, uniforms) => material("fullscreen.vert", frag, uniforms);
+  const post = (frag, uniforms, defines = {}) => material("fullscreen.vert", frag, uniforms, { defines });
 
   // ---- render targets
   const F = sceneTarget(sw, sh);
@@ -157,27 +194,81 @@ export function buildPassGraph({ renderer, look, shaders, width, height, hasSoft
   if (mask) mask.textures[1].type = THREE.HalfFloatType;
   const behindScene = hasSoft ? sceneTarget(sw, sh) : null;
   if (hasSoft) pool.push(colourTarget(sw, sh));
-  const softA = hasSoft ? colourTarget(width, height, LINEAR, 2) : null;
-  const softB = hasSoft ? colourTarget(width, height, NEAREST, 2) : null;
+  const softA = hasSoft ? colourTarget(iw, ih, LINEAR, 2) : null;
+  const softB = hasSoft ? colourTarget(iw, ih, NEAREST, 2) : null;
   const freeTarget = (...busy) => pool.find((rt) => !busy.includes(rt));
 
   // ---- passes
   const outlineMask = needsOutline ? post("outline-mask.frag", {
     tId: tex(), tDepth: tex(), tAux: tex(), tFaces: tex(buffers.faceTex), tEntities: tex(buffers.entityTex), uSize: { value: v2(sw, sh) },
-  }) : null;
+  }, gridDefines) : null;
   const outlineDraw = needsOutline ? post("outline-draw.frag", {
     tColour: tex(), tMask: tex(), tNear: tex(), tEntities: tex(buffers.entityTex), uSize: { value: v2(sw, sh) },
     uRadius: { value: 1 }, uSsaa: { value: ssaa },
-  }) : null;
+  }, gridDefines) : null;
 
+  // contact shade needs the coverage of the soft objects that do not emit, which the feather prep can count
+  const contactOn = Boolean(hasSoft && look.light?.contact);
   const featherPrep = hasSoft ? post("feather-prep.frag", {
     tColour: tex(), tId: tex(), tAux: tex(), tFaces: tex(buffers.faceTex), tEntities: tex(buffers.entityTex), uSsaa: { value: ssaa },
-  }) : null;
+  }, contactOn ? { ...gridDefines, CONTACT: 1 } : gridDefines) : null;
   const featherBlur = hasSoft ? post("feather-blur.frag", {
-    tColour: tex(), tShape: tex(), uDir: { value: v2(1, 0) }, uSize: { value: v2(width, height) }, uRadius: { value: 1 },
+    tColour: tex(), tShape: tex(), uDir: { value: v2(1, 0) }, uSize: { value: v2(iw, ih) }, uRadius: { value: 1 },
   }) : null;
   const featherComposite = hasSoft ? post("feather-composite.frag", {
     tBehind: tex(), tBehindAux: tex(), tColour: tex(), tShape: tex(), uSize: { value: v2(sw, sh) },
+  }) : null;
+
+  // ---- light
+  const light = look.light;
+  const lightOn = Boolean(light && (light.ambient || light.key || light.points || light.clamp || contactOn));
+  let lightPass = null;
+  if (lightOn) {
+    const bands = light.ambient ?? [];
+    const bandTo = Array.from({ length: 8 }, (_, i) => (bands[i] ? bands[i].to : 0));
+    const bandLight = Array.from({ length: 8 }, (_, i) => {
+      if (!bands[i]) return new THREE.Vector3();
+      const tint = hexToVec3(bands[i].tint);
+      return tint.multiplyScalar(bands[i].level);
+    });
+    const dir = light.key ? new THREE.Vector3(...light.key.direction).normalize() : new THREE.Vector3(0, 0, 1);
+    const none = (n, make) => Array.from({ length: n }, make);
+    lightPass = post("light.frag", {
+      tColour: tex(), tId: tex(), tAux: tex(), tFaces: tex(buffers.faceTex), tEntities: tex(buffers.entityTex), tPaints: tex(buffers.paintTex),
+      tSoftColour: tex(), tSoftShape: tex(), tBehindAux: tex(), uContact: { value: contactOn ? light.contact.strength : 0 },
+      uSize: { value: v2(sw, sh) }, uMode: { value: 0 }, uClamp: { value: light.clamp ?? 0 },
+      uBands: { value: bands.length }, uBandTo: { value: bandTo }, uBandLight: { value: bandLight },
+      uKeyOn: { value: light.key ? 1 : 0 }, uKeyDir: { value: dir }, uKey: { value: v2(light.key ? light.key.strength : 0, light.key ? light.key.wrap : 0) },
+      uPointCount: { value: 0 }, uPointAt: { value: none(MAX_POINT_LIGHTS, () => v2(0, 0)) },
+      uPointRadius: { value: none(MAX_POINT_LIGHTS, () => 1) }, uPointLight: { value: none(MAX_POINT_LIGHTS, () => new THREE.Vector3()) },
+      uAspect: { value: width / height },
+      // stepped pools are compiled in only when the look asks for them, so a look without `steps` keeps its program and bytes
+    }, { ...(contactOn ? { CONTACT: 1 } : {}), ...(light.points?.steps ? { POINT_STEPS: light.points.steps } : {}) });
+  }
+  /** Sets the point lights of the frame: the look's radius and strength, or the object's own override. */
+  function setPointLights(lights) {
+    const u = lightPass.uniforms;
+    const points = light.points;
+    const used = points ? lights : [];
+    u.uPointCount.value = used.length;
+    used.forEach((l, i) => {
+      const own = points.overrides[l.id];
+      const strength = own?.strength ?? points.strength;
+      u.uPointAt.value[i].set(l.x / width, 1 - l.y / height);
+      u.uPointRadius.value[i] = own?.radius ?? points.radius;
+      u.uPointLight.value[i].set(l.rgb[0] * strength, l.rgb[1] * strength, l.rgb[2] * strength);
+    });
+  }
+  const debugPass = post("debug-view.frag", { tId: tex(), tAux: tex(), tFaces: tex(buffers.faceTex), uMode: { value: 0 } });
+
+  // ---- palette snap
+  const paletteTextures = look.palette ? {
+    lut: bytesTexture(assets.palette.lut, 512, 512),
+    colours: bytesTexture(assets.palette.colours, assets.palette.entries, 1),
+  } : null;
+  const snapPass = look.palette ? post("palette-snap.frag", {
+    tColour: tex(), tLut: tex(paletteTextures.lut), tPalette: tex(paletteTextures.colours),
+    uDither: { value: look.palette.dither }, uMatrixBits: { value: look.palette.matrix === "bayer8" ? 3 : 2 },
   }) : null;
 
   const hazePass = look.haze ? post("haze.frag", {
@@ -191,7 +282,7 @@ export function buildPassGraph({ renderer, look, shaders, width, height, hasSoft
     const levels = look.bloom.levels;
     const sizes = [];
     for (let i = 0; i < levels; i++) {
-      sizes.push([Math.max(1, Math.ceil(width / 2 ** (i + 1))), Math.max(1, Math.ceil(height / 2 ** (i + 1)))]);
+      sizes.push([Math.max(1, Math.ceil(iw / 2 ** (i + 1))), Math.max(1, Math.ceil(ih / 2 ** (i + 1)))]);
     }
     bloom = {
       sizes,
@@ -207,7 +298,13 @@ export function buildPassGraph({ renderer, look, shaders, width, height, hasSoft
     };
   }
 
-  const gradeOn = Boolean(look.bloom || look.key || look.grade || look.vignette);
+  // With a grid, grain and vignette run at the grid size unless the look puts them after the upscale.
+  const vignetteAfter = Boolean(grid && look.vignette?.after_upscale);
+  const grainAfter = Boolean(grid && look.grain?.after_upscale);
+  const vignetteInGrade = look.vignette && !vignetteAfter;
+  const vignetteUniform = (v) => (v ? new THREE.Vector3(v.strength, v.radius, v.softness) : new THREE.Vector3(0, 1, 1));
+  const bloomLand = look.bloom?.land ?? 0;
+  const gradeOn = Boolean(look.bloom || look.key || look.grade || vignetteInGrade);
   let gradePass = null;
   if (gradeOn) {
     const key = look.key;
@@ -220,14 +317,21 @@ export function buildPassGraph({ renderer, look, shaders, width, height, hasSoft
       uSaturation: { value: look.grade ? look.grade.saturation : 1 },
       uUseCurve: { value: look.grade?.curve ? 1 : 0 },
       uCurve: { value: curve },
-      uVignette: { value: look.vignette ? new THREE.Vector3(look.vignette.strength, look.vignette.radius, look.vignette.softness) : new THREE.Vector3(0, 1, 1) },
-    });
+      uVignette: { value: vignetteUniform(vignetteInGrade ? look.vignette : null) },
+      ...(bloomLand > 0 ? { tEmit: tex(), uBloomLand: { value: bloomLand } } : {}),
+    }, bloomLand > 0 ? { BLOOM_LAND: 1 } : {});
   }
 
-  const resolvePass = post("resolve.frag", {
-    tColour: tex(), uSsaa: { value: ssaa }, uFrame: { value: 0 }, uSeed: { value: look.grain ? look.grain.seed : 0 },
-    uGrain: { value: look.grain ? look.grain.amount : 0 },
+  const grainUniforms = () => ({
+    uFrame: { value: 0 }, uSeed: { value: look.grain ? look.grain.seed : 0 }, uGrain: { value: look.grain ? look.grain.amount : 0 },
   });
+  // The last pass: the box filter of the supersampling, or the nearest-neighbour upscale of the grid.
+  const resolvePass = grid
+    ? post("grid-present.frag", {
+      tColour: tex(), ...grainUniforms(), uGrainAfter: { value: grainAfter ? 1 : 0 },
+      uVignette: { value: vignetteUniform(vignetteAfter ? look.vignette : null) }, uSize: { value: v2(width, height) },
+    }, gridDefines)
+    : post("resolve.frag", { tColour: tex(), uSsaa: { value: ssaa }, ...grainUniforms() });
 
   // ---- drawing
   /** Clears the four attachments and the depth of a scene target. */
@@ -268,11 +372,40 @@ export function buildPassGraph({ renderer, look, shaders, width, height, hasSoft
   const hexBackground = (hex) => [
     parseInt(hex.slice(1, 3), 16) / 255, parseInt(hex.slice(3, 5), 16) / 255, parseInt(hex.slice(5, 7), 16) / 255];
 
-  /** Draws one frame of the scene held by `handle` at time `t` to the canvas. */
-  function render(handle, t, frameIndex) {
+  const finalGrain = resolvePass.uniforms.uGrain.value;
+  const finalVignette = grid ? resolvePass.uniforms.uVignette.value.clone() : null;
+  /** Shows `texture` on the canvas through the last pass; a debug view has neither grain nor vignette. */
+  function show(texture, frameIndex, debug) {
+    resolvePass.uniforms.tColour.value = texture;
+    resolvePass.uniforms.uFrame.value = frameIndex >>> 0;
+    resolvePass.uniforms.uGrain.value = debug ? 0 : finalGrain;
+    if (grid) resolvePass.uniforms.uVignette.value.copy(debug ? new THREE.Vector3(0, 1, 1) : finalVignette);
+    fullscreen(resolvePass, null);
+  }
+
+  /**
+   * Draws one frame of the scene held by `handle` at time `t` to the canvas. `view` is "final" or one of
+   * VIEWS: the scene colour, the light alone, the emit mask, depth, ids, or the frame just before the palette snap.
+   */
+  function render(handle, t, frameIndex, view = "final") {
+    if (!VIEWS.includes(view)) throw new Error(`unknown view ${JSON.stringify(view)}; one of ${VIEWS.join(", ")}`);
+    if (view === "light" && !lightPass) throw new Error('the "light" view needs a look with a light section that lights something');
     const fr = buffers.update(handle, t, width, height);
     const background = hexBackground(fr.tables.background);
     drawScene(F, 0, background);
+    if (view === "colour" || view === "emit") {
+      show(F.textures[view === "colour" ? 0 : 1], frameIndex, true);
+      return fr;
+    }
+    if (view === "depth" || view === "ids") {
+      debugPass.uniforms.tId.value = F.textures[2];
+      debugPass.uniforms.tAux.value = F.textures[3];
+      debugPass.uniforms.uMode.value = view === "depth" ? 0 : 1;
+      const out = freeTarget();
+      fullscreen(debugPass, out);
+      show(out.texture, frameIndex, true);
+      return fr;
+    }
     let colour = F.textures[0];
     let colourTarget_ = null; // pool target that holds `colour`, null while it is the scene's own
     const softOn = hasSoft && fr.maxSoftPx > 0;
@@ -283,7 +416,8 @@ export function buildPassGraph({ renderer, look, shaders, width, height, hasSoft
       behind = behindScene.textures[0];
     }
     if (needsOutline && fr.maxOutlinePx > 0) {
-      const radius = Math.ceil(0.5 * fr.maxOutlinePx * ssaa) + 1;
+      // on the grid a line is a whole number of art pixels, at least one, reaching W - 1/2 from its mark
+      const radius = grid ? Math.max(1, Math.round(fr.maxOutlinePx / n)) : Math.ceil(0.5 * fr.maxOutlinePx * ssaa) + 1;
       colourTarget_ = outlineOf(F, colour, [], radius);
       colour = colourTarget_.texture;
       if (softOn) {
@@ -296,7 +430,7 @@ export function buildPassGraph({ renderer, look, shaders, width, height, hasSoft
       featherPrep.uniforms.tId.value = F.textures[2];
       featherPrep.uniforms.tAux.value = F.textures[3];
       fullscreen(featherPrep, softA);
-      const radius = Math.max(1, Math.ceil(0.75 * fr.maxSoftPx));
+      const radius = Math.max(1, Math.ceil(0.75 * fr.maxSoftPx / n));
       featherBlur.uniforms.uRadius.value = radius;
       featherBlur.uniforms.uDir.value.set(1, 0);
       featherBlur.uniforms.tColour.value = softA.textures[0];
@@ -314,6 +448,29 @@ export function buildPassGraph({ renderer, look, shaders, width, height, hasSoft
       fullscreen(featherComposite, out);
       colourTarget_ = out;
       colour = out.texture;
+    }
+    if (lightPass) {
+      const u = lightPass.uniforms;
+      u.tColour.value = colour;
+      u.tId.value = F.textures[2];
+      u.tAux.value = F.textures[3];
+      // the contact shade reads the blurred soft layer of this frame only: with no soft object in view it is off
+      u.uContact.value = contactOn && softOn ? light.contact.strength : 0;
+      if (contactOn && softOn) {
+        u.tSoftColour.value = softA.textures[0];
+        u.tSoftShape.value = softA.textures[1];
+        u.tBehindAux.value = behindScene.textures[3];
+      }
+      setPointLights(fr.lights);
+      u.uMode.value = view === "light" ? 1 : 0;
+      const out = freeTarget(colourTarget_);
+      fullscreen(lightPass, out);
+      colourTarget_ = out;
+      colour = out.texture;
+      if (view === "light") {
+        show(colour, frameIndex, true);
+        return fr;
+      }
     }
     if (hazePass) {
       const out = freeTarget(colourTarget_);
@@ -348,29 +505,42 @@ export function buildPassGraph({ renderer, look, shaders, width, height, hasSoft
       const out = freeTarget(colourTarget_);
       gradePass.uniforms.tColour.value = colour;
       gradePass.uniforms.tBloom.value = bloomTexture;
+      if (bloomLand > 0) gradePass.uniforms.tEmit.value = F.textures[1];
       fullscreen(gradePass, out);
       colourTarget_ = out;
       colour = out.texture;
     }
-    resolvePass.uniforms.tColour.value = colour;
-    resolvePass.uniforms.uFrame.value = frameIndex >>> 0;
-    fullscreen(resolvePass, null);
+    if (view === "presnap") {
+      show(colour, frameIndex, true);
+      return fr;
+    }
+    if (snapPass) {
+      const out = freeTarget(colourTarget_);
+      snapPass.uniforms.tColour.value = colour;
+      fullscreen(snapPass, out);
+      colourTarget_ = out;
+      colour = out.texture;
+    }
+    show(colour, frameIndex, false);
     return fr;
   }
 
-  /** The entity number of every output pixel (top row first) from the last drawn frame's id pass. */
+  /**
+   * The entity number of every pixel (top row first) from the last drawn frame's id pass: one per
+   * output pixel, or one per art pixel (`idSize`) with a grid.
+   */
   function readEntityIds() {
     const raw = new Uint8Array(sw * sh * 4);
     renderer.readRenderTargetPixels(F, 0, 0, sw, sh, raw, undefined, 2);
     const faceWords = buffers.lastFaceWords;
     const entityOfFace = (f) => (f * 5 < faceWords.length ? faceWords[f * 5] : 0);
-    const out = new Uint16Array(width * height);
+    const out = new Uint16Array(iw * ih);
     const pick = ssaa >> 1;
-    for (let y = 0; y < height; y++) {
+    for (let y = 0; y < ih; y++) {
       const row = sh - 1 - (y * ssaa + pick);
-      for (let x = 0; x < width; x++) {
+      for (let x = 0; x < iw; x++) {
         const o = (row * sw + x * ssaa + pick) * 4;
-        out[y * width + x] = entityOfFace(raw[o] | (raw[o + 1] << 8) | (raw[o + 2] << 16));
+        out[y * iw + x] = entityOfFace(raw[o] | (raw[o + 1] << 8) | (raw[o + 2] << 16));
       }
     }
     return out;
@@ -380,7 +550,14 @@ export function buildPassGraph({ renderer, look, shaders, width, height, hasSoft
     buffers.dispose();
     for (const rt of [F, behindScene, mask, softA, softB, ...pool].filter(Boolean)) rt.dispose();
     if (bloom) for (const rt of [...bloom.down, ...bloom.up]) rt.dispose();
+    if (paletteTextures) for (const t of Object.values(paletteTextures)) t.dispose();
   }
 
-  return { render, readEntityIds, dispose, buffers, passes: { outline: needsOutline, soft: hasSoft, haze: Boolean(hazePass), bloom: Boolean(bloom), grade: gradeOn } };
+  return {
+    render, readEntityIds, dispose, buffers,
+    idSize: [iw, ih],
+    passes: { outline: needsOutline, soft: hasSoft, haze: Boolean(hazePass), bloom: Boolean(bloom), grade: gradeOn },
+    // the passes of look-gl/0.3, apart from `passes` so that a look without them still shows every entry of it on
+    pixelPasses: { light: lightOn, palette: Boolean(snapPass) },
+  };
 }

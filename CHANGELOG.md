@@ -9,6 +9,28 @@ All notable changes to the crates in this workspace. The crates share one versio
 - `flatshade-wasm`: scene loading and per-frame geometry for WebAssembly (not published).
 - `flatshade-gl` (a Node package, not a crate): an opt-in GPU renderer for 0.1 scenes in headless Chrome on a Mac GPU,
   with a capture driver, a draw-order check and a `reap` command for stray browsers.
+- `flatshade`: the frame geometry export has `anchors`, one screen point per entity that its rigid motion carries
+  (outermost group pivot, or the object's depth plane under the camera); `flatshade-wasm` returns them from
+  `SceneHandle::anchors`. They are not in the tables document: rendered bytes and geometry digests are unchanged.
+- `flatshade-gl`: look format `look-gl/0.2`, which adds an optional pixel grid (`grid`: scale 2 to 8, whole-pixel
+  snap of groups or objects, outlines in whole art pixels, every pass at grid size, nearest-neighbour upscale) and
+  `after_upscale` for grain and vignette. 0.1 looks render to the same bytes as before; the render report has `grid`,
+  and `still --ids` writes the pixel count of each entity.
+- `flatshade-gl`: look format `look-gl/0.3`, which adds optional `light` (ambient by depth band, a key light that follows a
+  gradient's facing, point lights from the emitting objects, a luma ceiling, contact shade from soft objects), `bloom.land`
+  (glow that lands on surfaces) and `palette` (snap to a palette table built by `scripts/build-palette-lut.js`, with an ordered
+  dither between two entries of one ramp; needs `grid`), and `still --view` for the colour, light, emit, depth, ids and pre-snap
+  views. Looks of earlier formats, and 0.3 looks without the new keys, render to the same bytes as before; the render report's look
+  hash includes the palette's pixels.
+- `flatshade-gl`: `light.points.steps` (look-gl/0.3, a whole number 1 to 8, off by default) draws each point light's pool
+  as that many hard bands, the falloff rounded up to whole steps; on a grid every band edge is a whole art pixel. Looks without
+  it render to the same bytes as before.
+- `flatshade-gl`: a scene with more objects than the player holds (16,384, the captions counting as one) is refused when it
+  loads, before a frame is drawn, as an invalid scene (exit 1, diagnostic `FSGL0001`) whose message names the count and the
+  limit. A frame over the triangle, face or gradient capacity is now an invalid scene too (`render` and `verify-order` exited 3,
+  internal, before), with the count and the limit.
+- `flatshade-gl`: a neutral example pixel look and palette (`examples/neutral-pixel.look.json`, its ramps and table), with a
+  test that they validate and still build to the look's hash.
 - `flatshade`: the FS0101 error for an unsupported `format` has new `expected` and `hint` text (the code and pointer
   are unchanged).
 

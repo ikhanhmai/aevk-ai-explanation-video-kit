@@ -1,0 +1,16 @@
+{
+  "format": "look-gl/0.3",
+  "grid": { "scale": 4, "snap": "group" },
+  "outline": {},
+  "light": {
+    "ambient": [
+      { "to": 36, "level": 0.62, "tint": "#f4eee2" },
+      { "to": 1000, "level": 0.46, "tint": "#d4dbee" }
+    ],
+    "key": { "direction": [-0.5, -0.7, 0.5], "strength": 0.4, "wrap": 0.25 },
+    "points": { "radius": 0.24, "strength": 1.1, "steps": 3 },
+    "clamp": 0.8,
+    "contact": { "strength": 0.5 }
+  },
+  "palette": { "lut": "neutral-pixel.lut.png", "sha256": "a1fb2aec0dad22df085d411c7db5fa563b93a8a0c1aba6219c98cb507362be51", "dither": 0.25, "matrix": "bayer4" }
+}
