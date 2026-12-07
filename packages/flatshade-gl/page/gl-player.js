@@ -16,6 +16,7 @@ import * as THREE from "three";
 import wasmInit, { load } from "/wasm/flatshade_wasm.js";
 import { validateLook, gridProblems, LookError, VIEWS } from "/src/look-schema-validate.js";
 import { sceneSizeProblems, sceneSizeMessage } from "/src/scene-size-guard.js";
+import { spriteBindingProblems } from "/src/sprite-binding.js";
 import { loadShaders, buildPassGraph } from "./pass-graph-builder.js";
 
 THREE.ColorManagement.enabled = false;
@@ -40,6 +41,9 @@ async function init({ sceneText, lookJson, size, assets = null }) {
   }
   if (look.palette && !assets?.palette) {
     return { ok: false, kind: "look", problems: [{ pointer: "/palette", message: "the palette images were not given to the player" }] };
+  }
+  if (look.sprites && !assets?.sprites) {
+    return { ok: false, kind: "look", problems: [{ pointer: "/sprites", message: "the sprite atlases were not given to the player" }] };
   }
   await wasmInit();
   let handle;
@@ -67,6 +71,12 @@ async function init({ sceneText, lookJson, size, assets = null }) {
   if (heavy.length) {
     handle.free();
     return { ok: false, kind: "scene", message: sceneSizeMessage(entities.length), diagnostics: heavy };
+  }
+  // A sprite object must name an atlas cell the look holds; refused now, before any GPU work.
+  const unbound = spriteBindingProblems(entities, look.sprites);
+  if (unbound.length) {
+    handle.free();
+    return { ok: false, kind: "scene", message: `${unbound.length} sprite object(s) the look cannot show`, diagnostics: unbound };
   }
 
   const canvas = document.createElement("canvas");

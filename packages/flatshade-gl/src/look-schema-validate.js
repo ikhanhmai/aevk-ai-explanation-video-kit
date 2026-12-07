@@ -1,4 +1,4 @@
-// Strict validation of a look-gl/0.1 or look-gl/0.2 file. Pure functions with no Node or browser
+// Strict validation of a look-gl/0.1 to look-gl/0.4 file. Pure functions with no Node or browser
 // APIs, so the CLI and the page run the same code.
 //
 // A look says which shader passes run and with what numbers. Every key is optional; a pass whose key
@@ -6,9 +6,12 @@
 // colours and out-of-range numbers are errors that name the JSON pointer of the key.
 //
 // look-gl/0.2 is 0.1 plus optional keys for a coarse pixel grid: `grid`, and `after_upscale` in
-// `grain` and `vignette`. look-gl/0.3 is 0.2 plus `light`, `palette` and `bloom.land`. A look renders as
+// `grain` and `vignette`. look-gl/0.3 is 0.2 plus `light`, `palette` and `bloom.land`. look-gl/0.4 is 0.3
+// plus `sprites` (src/sprite-binding.js: texture atlases that sprite objects of the scene show). A look renders as
 // before when it has none of the keys of a later format, and those keys in a look that says an earlier
 // format are refused, as flatshade does for a scene: an old file cannot drift into new meaning.
+
+import { SPRITE_NAME, MAX_SPRITES, MAX_SPRITE_CELLS, MAX_SPRITE_CELL_PX } from "./sprite-binding.js";
 
 /** The plain look's format; a look with only this is the plain render. */
 export const LOOK_FORMAT = "look-gl/0.1";
@@ -16,7 +19,9 @@ export const LOOK_FORMAT = "look-gl/0.1";
 export const LOOK_FORMAT_GRID = "look-gl/0.2";
 /** The format that adds light, the palette snap and bloom.land. */
 export const LOOK_FORMAT_PIXEL = "look-gl/0.3";
-export const LOOK_FORMATS = [LOOK_FORMAT, LOOK_FORMAT_GRID, LOOK_FORMAT_PIXEL];
+/** The format that adds sprite atlases. */
+export const LOOK_FORMAT_SPRITE = "look-gl/0.4";
+export const LOOK_FORMATS = [LOOK_FORMAT, LOOK_FORMAT_GRID, LOOK_FORMAT_PIXEL, LOOK_FORMAT_SPRITE];
 
 /** The views a still can show instead of the final frame (see `flatshade-gl still --view`). */
 export const VIEWS = ["final", "colour", "light", "emit", "depth", "ids", "presnap"];
@@ -119,6 +124,16 @@ const PALETTE_FIELDS = {
 };
 /** Sections of 0.3 that are not a flat list of fields; each has a function below. */
 const CUSTOM_SECTIONS_0_3 = ["light", "palette"];
+/** Sections 0.4 adds to 0.3. */
+const CUSTOM_SECTIONS_0_4 = [...CUSTOM_SECTIONS_0_3, "sprites"];
+
+/** One sprite's atlas: the image, its pixel hash (sprite-atlas-assets.js), the cell size and how many cells it holds. */
+const SPRITE_FIELDS = {
+  atlas: text(/^[^\0]+\.png$/, 'a file name ending in ".png"', { required: true }),
+  sha256: text(SHA256, "64 lower-case hex digits", { required: true }),
+  cell: { kind: "size2", required: true },
+  count: { ...int(1, MAX_SPRITE_CELLS, undefined), required: true },
+};
 
 function checkField(spec, value, pointer, problems) {
   const bad = (message) => {
@@ -145,6 +160,11 @@ function checkField(spec, value, pointer, problems) {
     case "text":
       if (typeof value !== "string" || !spec.pattern.test(value)) return bad(`expected ${spec.what}, found ${JSON.stringify(value)}`);
       return value;
+    case "size2":
+      if (!Array.isArray(value) || value.length !== 2 || !value.every((n) => Number.isInteger(n) && n >= 1 && n <= MAX_SPRITE_CELL_PX)) {
+        return bad(`expected [width, height], two whole numbers from 1 to ${MAX_SPRITE_CELL_PX}`);
+      }
+      return [value[0], value[1]];
     case "direction3":
       if (!Array.isArray(value) || value.length !== 3 || !value.every((n) => typeof n === "number" && Number.isFinite(n))) {
         return bad("expected [x, y, z], three numbers (y down, z toward the viewer)");
@@ -275,14 +295,16 @@ export function validateLook(look) {
   const problems = [];
   if (!isPlainObject(look)) throw new LookError([{ pointer: "", message: "a look is a JSON object" }]);
   const format = LOOK_FORMATS.includes(look.format) ? look.format : LOOK_FORMAT;
-  const sections = { [LOOK_FORMAT]: SECTIONS_0_1, [LOOK_FORMAT_GRID]: SECTIONS_0_2, [LOOK_FORMAT_PIXEL]: SECTIONS_0_3 }[format];
+  const sections = { [LOOK_FORMAT]: SECTIONS_0_1, [LOOK_FORMAT_GRID]: SECTIONS_0_2, [LOOK_FORMAT_PIXEL]: SECTIONS_0_3, [LOOK_FORMAT_SPRITE]: SECTIONS_0_3 }[format];
   const out = { format, ssaa: 2, grid: null };
 
-  const known = new Set(["format", "ssaa", ...Object.keys(sections), ...(format === LOOK_FORMAT_PIXEL ? CUSTOM_SECTIONS_0_3 : [])]);
+  const custom = { [LOOK_FORMAT_PIXEL]: CUSTOM_SECTIONS_0_3, [LOOK_FORMAT_SPRITE]: CUSTOM_SECTIONS_0_4 }[format] ?? [];
+  const known = new Set(["format", "ssaa", ...Object.keys(sections), ...custom]);
   for (const key of Object.keys(look)) {
     if (!known.has(key)) {
       let hint = "";
       if (CUSTOM_SECTIONS_0_3.includes(key)) hint = ` (${key} needs "${LOOK_FORMAT_PIXEL}")`;
+      else if (key === "sprites") hint = ` (sprites needs "${LOOK_FORMAT_SPRITE}")`;
       else if (key in SECTIONS_0_2 && !(key in SECTIONS_0_1)) hint = ` (${key} needs "${LOOK_FORMAT_GRID}")`;
       problems.push({ pointer: `/${key}`, message: `unknown key${hint}; allowed: ${[...known].join(", ")}` });
     }
@@ -300,10 +322,12 @@ export function validateLook(look) {
   }
   out.light = null;
   out.palette = null;
-  if (format === LOOK_FORMAT_PIXEL) {
+  out.sprites = null;
+  if (format === LOOK_FORMAT_PIXEL || format === LOOK_FORMAT_SPRITE) {
     if ("light" in look) out.light = checkLight(look.light, problems);
     if ("palette" in look) out.palette = checkSection("/palette", PALETTE_FIELDS, look.palette, problems);
   }
+  if (format === LOOK_FORMAT_SPRITE && "sprites" in look) out.sprites = checkSprites(look.sprites, problems);
   if (out.haze && typeof out.haze.far === "number" && out.haze.far <= out.haze.near) {
     problems.push({ pointer: "/haze/far", message: `must be above near (${out.haze.near})` });
   }
@@ -316,6 +340,30 @@ export function validateLook(look) {
     if (out[name]?.after_upscale && !out.grid) problems.push({ pointer: `/${name}/after_upscale`, message: "only with grid" });
   }
   if (problems.length) throw new LookError(problems);
+  return out;
+}
+
+/**
+ * The `sprites` section (look-gl/0.4): { name: { atlas, sha256, cell: [w, h], count } }, 1 to MAX_SPRITES names of
+ * SPRITE_NAME. The atlas holds `count` cells of w x h pixels, row-major; its size is checked when it is read.
+ */
+function checkSprites(raw, problems) {
+  if (!isPlainObject(raw)) {
+    problems.push({ pointer: "/sprites", message: "expected an object" });
+    return null;
+  }
+  const names = Object.keys(raw);
+  if (names.length < 1 || names.length > MAX_SPRITES) {
+    problems.push({ pointer: "/sprites", message: `expected 1 to ${MAX_SPRITES} sprites, found ${names.length}` });
+  }
+  const out = {};
+  for (const name of names.sort()) {
+    if (!SPRITE_NAME.test(name)) {
+      problems.push({ pointer: `/sprites/${name}`, message: `a sprite name is 1 to 24 of a-z, 0-9 and _ (${SPRITE_NAME})` });
+      continue;
+    }
+    out[name] = checkSection(`/sprites/${name}`, SPRITE_FIELDS, raw[name], problems);
+  }
   return out;
 }
 

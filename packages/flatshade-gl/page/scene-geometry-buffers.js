@@ -6,6 +6,7 @@
 // a program, texture size or buffer size depends on the time asked for.
 import * as THREE from "three";
 import { MAX_OBJECTS } from "/src/scene-size-guard.js";
+import { MAX_SPRITE_OBJECTS, spriteOfId, cellRect } from "/src/sprite-binding.js";
 
 export const TEX_WIDTH = 1024; // must match TEX_WIDTH in common.glsl
 const FLOATS_PER_VERTEX = 7;   // x y z w u v face
@@ -48,13 +49,24 @@ function tooMany(what, count, capacity) {
   return new Error(`the frame has ${count} ${what}; the player holds at most ${capacity}`);
 }
 
+/** Texels a row of the sprite table: (left, top, right, bottom) of the object on screen, then its atlas cell (x, y, w, h). */
+const SPRITE_TEXELS = 2;
+
 /**
  * Owns the vertex buffer and the three data textures. `look` is the validated look: it decides
- * how an object's outline colour and width are resolved into the entity table.
+ * how an object's outline colour and width are resolved into the entity table. `spriteLayout` is
+ * where each sprite's atlas sits in the player's atlas texture ({ name: { x, y, cell, cols, count } },
+ * from the look's assets), or null for a look without sprites: then no sprite table exists and a
+ * frame is filled exactly as before sprites.
  */
 export class SceneGeometryBuffers {
-  constructor(look) {
+  constructor(look, spriteLayout = null) {
     this.look = look;
+    this.spriteLayout = spriteLayout;
+    /** Per entity number, its sprite row + 1 this frame (0: not a sprite); and the cell an id shows, by id. */
+    this.entitySprite = spriteLayout ? new Int32Array(CAPACITY.entities + 1) : null;
+    this.spriteCells = new Map();
+    this.spriteTex = spriteLayout ? dataTexture(SPRITE_TEXELS, SPRITE_TEXELS, MAX_SPRITE_OBJECTS) : null;
     const verts = CAPACITY.triangles * 3;
     this.vertexData = new Float32Array(verts * FLOATS_PER_VERTEX);
     this.interleaved = new THREE.InterleavedBuffer(this.vertexData, FLOATS_PER_VERTEX);
@@ -297,12 +309,69 @@ export class SceneGeometryBuffers {
     });
     this.paintTex.needsUpdate = true;
 
+    if (this.spriteLayout) this.fillSprites(tables, triangles, triFaces, faceWords, faceCount);
+
     const lights = this.look.light?.points ? this.pointLights(tables, triangles, triFaces, faceWords) : [];
     this.frame = { tables, triangles, overlayStart, maxOutlinePx, maxSoftPx, lights, width: tables.width, height: tables.height };
     return this.frame;
   }
 
+  /** The atlas cell a sprite id shows ({ x, y, w, h } in the atlas texture), or null; kept per id. */
+  cellOf(id) {
+    if (this.spriteCells.has(id)) return this.spriteCells.get(id);
+    const s = spriteOfId(id);
+    const entry = s ? this.spriteLayout[s.name] : undefined;
+    // the player refused unknown names and cells at load, so an entry is always there for a sprite id
+    const cell = entry && s.index < entry.count ? cellRect(entry, entry.cell, entry.cols, s.index) : null;
+    this.spriteCells.set(id, cell);
+    return cell;
+  }
+
+  /**
+   * The sprite table of the frame: one row per sprite object (in entity order), holding the object's
+   * box on screen (output pixels, y down, as drawn: after any grid snap) and its atlas cell; and the
+   * row + 1 in the fourth float of each of its faces' second texel, which the scene shader reads. A
+   * pure function of the frame.
+   */
+  fillSprites(tables, triangles, triFaces, faceWords, faceCount) {
+    const slotOf = this.entitySprite;
+    slotOf.fill(0, 0, tables.entities.length + 1);
+    const rows = this.spriteTex.image.data;
+    let count = 0;
+    tables.entities.forEach((e, i) => {
+      const cell = this.cellOf(e.id);
+      if (!cell) return;
+      if (count >= MAX_SPRITE_OBJECTS) throw tooMany("sprites", count + 1, MAX_SPRITE_OBJECTS);
+      const o = count * SPRITE_TEXELS * 4;
+      rows.set([Infinity, Infinity, -Infinity, -Infinity, cell.x, cell.y, cell.w, cell.h], o);
+      count += 1;
+      slotOf[i + 1] = count;
+    });
+    const faces = this.faceTex.image.data;
+    for (let f = 0; f < faceCount; f++) faces[f * FACE_TEXELS * 4 + 7] = slotOf[faceWords[f * 5]];
+    const v = this.vertexData;
+    for (let i = 0; i < triangles; i++) {
+      const slot = slotOf[faceWords[triFaces[i] * 5]];
+      if (slot === 0) continue;
+      const o = (slot - 1) * SPRITE_TEXELS * 4;
+      for (let k = 0; k < 3; k++) {
+        const at = (i * 3 + k) * FLOATS_PER_VERTEX;
+        rows[o] = Math.min(rows[o], v[at]);
+        rows[o + 1] = Math.min(rows[o + 1], v[at + 1]);
+        rows[o + 2] = Math.max(rows[o + 2], v[at]);
+        rows[o + 3] = Math.max(rows[o + 3], v[at + 1]);
+      }
+    }
+    // a sprite with no triangle this frame is never sampled; keep its box finite
+    for (let s = 0; s < count; s++) {
+      const o = s * SPRITE_TEXELS * 4;
+      if (!(rows[o] <= rows[o + 2])) rows.fill(0, o, o + 4);
+    }
+    this.spriteTex.needsUpdate = true;
+  }
+
   dispose() {
+    if (this.spriteTex) this.spriteTex.dispose();
     this.opaque.dispose();
     this.overlay.dispose();
     this.faceTex.dispose();
