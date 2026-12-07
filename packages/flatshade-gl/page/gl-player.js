@@ -16,6 +16,7 @@ import * as THREE from "three";
 import wasmInit, { load } from "/wasm/flatshade_wasm.js";
 import { validateLook, gridProblems, LookError, VIEWS } from "/src/look-schema-validate.js";
 import { sceneSizeProblems, sceneSizeMessage } from "/src/scene-size-guard.js";
+import { spriteBindingProblems } from "/src/sprite-binding.js";
 import { loadShaders, buildPassGraph } from "./pass-graph-builder.js";
 
 THREE.ColorManagement.enabled = false;
@@ -40,6 +41,9 @@ async function init({ sceneText, lookJson, size, assets = null }) {
   }
   if (look.palette && !assets?.palette) {
     return { ok: false, kind: "look", problems: [{ pointer: "/palette", message: "the palette images were not given to the player" }] };
+  }
+  if (look.sprites && !assets?.sprites) {
+    return { ok: false, kind: "look", problems: [{ pointer: "/sprites", message: "the sprite atlases were not given to the player" }] };
   }
   await wasmInit();
   let handle;
@@ -68,6 +72,12 @@ async function init({ sceneText, lookJson, size, assets = null }) {
     handle.free();
     return { ok: false, kind: "scene", message: sceneSizeMessage(entities.length), diagnostics: heavy };
   }
+  // A sprite object must name an atlas cell the look holds; refused now, before any GPU work.
+  const unbound = spriteBindingProblems(entities, look.sprites);
+  if (unbound.length) {
+    handle.free();
+    return { ok: false, kind: "scene", message: `${unbound.length} sprite object(s) the look cannot show`, diagnostics: unbound };
+  }
 
   const canvas = document.createElement("canvas");
   canvas.width = width;
@@ -83,6 +93,13 @@ async function init({ sceneText, lookJson, size, assets = null }) {
   const gl = renderer.getContext();
   if (!(gl instanceof WebGL2RenderingContext)) throw new Error("WebGL2 is not available");
   if (!gl.getExtension("EXT_color_buffer_float")) throw new Error("EXT_color_buffer_float is not available");
+  // The look allows atlases up to MAX_ATLAS_PX a side, but a GPU may hold less (WebGL2 promises only 2048):
+  // refuse the look by name here rather than fail on texture upload.
+  const maxTexture = gl.getParameter(gl.MAX_TEXTURE_SIZE);
+  if (look.sprites && (assets.sprites.width > maxTexture || assets.sprites.height > maxTexture)) {
+    handle.free();
+    return { ok: false, kind: "look", problems: [{ pointer: "/sprites", message: `the atlases stacked are ${assets.sprites.width}x${assets.sprites.height}; this GPU holds at most ${maxTexture} a side` }] };
+  }
 
   // Whether an object is soft does not change over time, so the soft-edge resources are decided now.
   const hasSoft = entities.some((e) => e.soft > 0);

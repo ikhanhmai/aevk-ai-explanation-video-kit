@@ -14,6 +14,8 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
 import { decodePng } from "./png-codec.js";
+import { LOOK_FORMAT_SPRITE } from "./look-schema-validate.js";
+import { loadSpriteAtlases } from "./sprite-atlas-assets.js";
 
 export const LUT_CELLS = 64;
 export const LUT_TILES = 8;
@@ -85,25 +87,37 @@ export function loadPaletteAssets(palette, baseDir) {
 }
 
 /**
- * What the page gets for a look: the palette images as base64 pixels, or null when the look has none.
- * `lookDir` is the directory of the look file (the working directory when the look came from elsewhere).
- * Throws PaletteError.
+ * What the page gets for a look: the palette images as base64 pixels and the sprite atlases stacked (a look-gl/0.4
+ * `sprites`), or null when the look has neither. `lookDir` is the directory of the look file (the working directory
+ * when the look came from elsewhere). Throws PaletteError or SpriteAtlasError.
  */
 export function resolveLookAssets(lookJson, lookDir = process.cwd()) {
-  const palette = lookJson && typeof lookJson === "object" ? lookJson.palette : undefined;
-  if (palette === undefined || palette === null || typeof palette !== "object" || typeof palette.lut !== "string" || typeof palette.sha256 !== "string") return null;
-  const a = loadPaletteAssets(palette, lookDir);
-  return {
-    palette: {
+  const look = lookJson && typeof lookJson === "object" ? lookJson : {};
+  const palette = look.palette;
+  const hasPalette = palette !== undefined && palette !== null && typeof palette === "object" && typeof palette.lut === "string" && typeof palette.sha256 === "string";
+  const sprites = look.format === LOOK_FORMAT_SPRITE ? loadSpriteAtlases(look.sprites, lookDir) : null;
+  if (!hasPalette && !sprites) return null;
+  const out = {};
+  if (hasPalette) {
+    const a = loadPaletteAssets(palette, lookDir);
+    out.palette = {
       lut: Buffer.from(a.lut).toString("base64"),
       colours: Buffer.from(a.colours).toString("base64"),
       entries: a.entries,
       hash: a.hash,
-    },
-  };
+    };
+  }
+  if (sprites) out.sprites = sprites;
+  return out;
 }
 
-/** The SHA-256 of a look as the render report names it: the look text, and the palette pixels when it has some. */
+/**
+ * The SHA-256 of a look as the render report names it: the look text, then the palette pixels and the sprite atlas
+ * pixels when it has them. A look without sprites hashes as it did before sprites existed.
+ */
 export function lookHashInput(lookJson, assets) {
-  return assets ? `${JSON.stringify(lookJson)}\npalette ${assets.palette.hash}` : JSON.stringify(lookJson);
+  let input = JSON.stringify(lookJson);
+  if (assets?.palette) input += `\npalette ${assets.palette.hash}`;
+  if (assets?.sprites) input += `\nsprites ${assets.sprites.hash}`;
+  return input;
 }

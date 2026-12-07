@@ -16,6 +16,16 @@
 uniform sampler2D tFaces;
 uniform sampler2D tEntities;
 uniform sampler2D tPaints;
+#ifdef SPRITES
+// A sprite object (src/sprite-binding.js) shows one cell of the atlas instead of its face colour.
+//   tSprites  two RGBA32F texels per sprite row: (left, top, right, bottom) of the object as drawn, in
+//             output pixels y down, and (x, y, w, h) of its cell in tAtlas, top row first
+//   tAtlas    RGBA8, read by exact texel fetches only
+uniform sampler2D tSprites;
+uniform sampler2D tAtlas;
+uniform vec2 uFrameSize;
+uniform float uTargetToOutput; // output pixels per pixel of the scene target
+#endif
 
 in vec3 vUvw;
 flat in float vFace;
@@ -61,6 +71,21 @@ void main() {
   vec3 colour = look.rgb;
   int paint = int(link.z + 0.5);
   if (paint > 0) colour = paintColour(paint - 1, vUvw.xy / vUvw.z);
+#ifdef SPRITES
+  int sprite = int(link.w + 0.5);
+  if (sprite > 0) {
+    // The pixel's place in the object's box picks the cell's texel: nearest, never filtered or
+    // rotated; on a grid, one art pixel of a cell-sized box is one texel.
+    vec4 box = texelFetch(tSprites, ivec2(0, sprite - 1), 0);
+    vec4 cell = texelFetch(tSprites, ivec2(1, sprite - 1), 0);
+    vec2 at = vec2(gl_FragCoord.x * uTargetToOutput, uFrameSize.y - gl_FragCoord.y * uTargetToOutput);
+    vec2 k = (at - box.xy) / max(box.zw - box.xy, vec2(1e-6));
+    vec2 texel = clamp(floor(k * cell.zw), vec2(0.0), cell.zw - 1.0);
+    vec4 px = texelFetch(tAtlas, ivec2(cell.xy + texel), 0);
+    if (px.a < 0.5) discard; // a transparent texel: what lies behind shows through
+    colour = px.rgb;
+  }
+#endif
   int entity = int(link.x + 0.5);
   float emit = entity > 0 ? texelFetch(tEntities, texelOf((entity - 1) * 2), 0).x : 0.0;
   bool overlay = link.y > 0.5;

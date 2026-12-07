@@ -2,6 +2,7 @@
 import { launchChrome } from "./browser-launch.js";
 import { startPageServer } from "./page-server.js";
 import { resolveLookAssets, PaletteError } from "./palette-assets.js";
+import { SpriteAtlasError } from "./sprite-atlas-assets.js";
 import { TOO_HEAVY } from "./scene-size-guard.js";
 
 /** A scene or look the player refused, or a GPU that cannot be used. `kind` says which. */
@@ -29,14 +30,15 @@ export const sceneRefused = (result) =>
   new SessionError("scene", result.message ?? `the scene is invalid (${result.diagnostics.length} problem(s))`, result.diagnostics);
 
 /**
- * The palette images a look names (null for a look without a palette), read from `lookDir` and checked against the
- * look's hash. A missing, unreadable or changed file is a SessionError of kind "look".
+ * The palette images and sprite atlases a look names (null for a look with neither), read from `lookDir` and checked
+ * against the look's hashes. A missing, unreadable or changed file is a SessionError of kind "look".
  */
 export function lookAssetsFor(lookJson, lookDir = process.cwd()) {
   try {
     return resolveLookAssets(lookJson, lookDir);
   } catch (e) {
     if (e instanceof PaletteError) throw new SessionError("look", e.message, [{ pointer: "/palette", message: e.message }]);
+    if (e instanceof SpriteAtlasError) throw new SessionError("look", e.message, [{ pointer: e.pointer, message: e.message }]);
     throw e;
   }
 }

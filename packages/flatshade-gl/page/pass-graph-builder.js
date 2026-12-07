@@ -34,12 +34,12 @@ const SHADER_FILES = [
   "light.frag", "palette-snap.frag", "debug-view.frag",
 ];
 
-/** A palette image as a texture read by exact fetches only: bytes as given, no filtering, no colour management. */
+/** A palette or sprite atlas image as a texture read by exact fetches only: bytes as given, no filtering, no colour management. */
 function bytesTexture(base64, width, height) {
   const raw = atob(base64);
   const data = new Uint8Array(raw.length);
   for (let i = 0; i < raw.length; i++) data[i] = raw.charCodeAt(i);
-  if (data.length !== width * height * 4) throw new Error(`a palette image has ${data.length} bytes, not ${width}x${height} RGBA`);
+  if (data.length !== width * height * 4) throw new Error(`an image has ${data.length} bytes, not ${width}x${height} RGBA`);
   const tex = new THREE.DataTexture(data, width, height, THREE.RGBAFormat, THREE.UnsignedByteType);
   tex.minFilter = THREE.NearestFilter;
   tex.magFilter = THREE.NearestFilter;
@@ -126,7 +126,7 @@ export function buildPassGraph({ renderer, look, shaders, width, height, hasSoft
   const ssaa = look.ssaa; // 1 with a grid
   const sw = iw * ssaa;
   const sh = ih * ssaa;
-  const buffers = new SceneGeometryBuffers(look);
+  const buffers = new SceneGeometryBuffers(look, look.sprites ? assets.sprites.sprites : null);
   const gridDefines = grid ? { PIXEL_GRID: n } : {};
   const camera = new THREE.Camera();
 
@@ -147,18 +147,23 @@ export function buildPassGraph({ renderer, look, shaders, width, height, hasSoft
   const tex = (value = null) => ({ value });
   const v2 = (x, y) => new THREE.Vector2(x, y);
 
+  // A look with sprites compiles the scene shader with SPRITES and gives it the atlas and the sprite
+  // table; a look without them compiles and binds exactly what it did before sprites.
+  const atlasTexture = look.sprites ? bytesTexture(assets.sprites.rgba, assets.sprites.width, assets.sprites.height) : null;
   const sceneUniforms = () => ({
     uFrameSize: { value: v2(width, height) },
     uSkipSoft: { value: 0 },
     tFaces: tex(buffers.faceTex),
     tEntities: tex(buffers.entityTex),
     tPaints: tex(buffers.paintTex),
+    ...(atlasTexture ? { tSprites: tex(buffers.spriteTex), tAtlas: tex(atlasTexture), uTargetToOutput: { value: n / ssaa } } : {}),
   });
+  const spriteDefines = atlasTexture ? { defines: { SPRITES: 1 } } : {};
   const opaqueMaterial = material("scene.vert", "scene.frag", sceneUniforms(), {
-    depthTest: true, depthWrite: true, depthFunc: THREE.LessDepth,
+    depthTest: true, depthWrite: true, depthFunc: THREE.LessDepth, ...spriteDefines,
   });
   const overlayMaterial = material("scene.vert", "scene.frag", sceneUniforms(), {
-    depthTest: true, depthWrite: false, depthFunc: THREE.LessEqualDepth,
+    depthTest: true, depthWrite: false, depthFunc: THREE.LessEqualDepth, ...spriteDefines,
     blending: THREE.CustomBlending,
     blendEquation: THREE.AddEquation,
     blendSrc: THREE.SrcAlphaFactor, blendDst: THREE.OneMinusSrcAlphaFactor,
@@ -551,6 +556,7 @@ export function buildPassGraph({ renderer, look, shaders, width, height, hasSoft
     for (const rt of [F, behindScene, mask, softA, softB, ...pool].filter(Boolean)) rt.dispose();
     if (bloom) for (const rt of [...bloom.down, ...bloom.up]) rt.dispose();
     if (paletteTextures) for (const t of Object.values(paletteTextures)) t.dispose();
+    if (atlasTexture) atlasTexture.dispose();
   }
 
   return {

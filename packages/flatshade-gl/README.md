@@ -131,7 +131,7 @@ not match `Metal` (`FLATSHADE_GL_RENDERER_PATTERN` changes the pattern), because
 different bytes. Every Chrome started is killed with its process group when the session closes, when the process
 exits and on a signal.
 
-## The look: `look-gl/0.1`, `look-gl/0.2` and `look-gl/0.3`
+## The look: `look-gl/0.1` to `look-gl/0.4`
 
 A JSON object. Every key is optional and a pass whose key is absent is off; `{"format": "look-gl/0.1"}` renders the
 plain scene. A present section, even `{}`, turns its pass on with the defaults below. Unknown keys, bad colours and
@@ -139,7 +139,7 @@ out-of-range numbers are refused at load with the JSON pointer of the key (`src/
 
 | Key | Values (default) | Pass |
 |---|---|---|
-| `format` | `"look-gl/0.1"`, `"look-gl/0.2"` or `"look-gl/0.3"` (required) | |
+| `format` | `"look-gl/0.1"`, `"look-gl/0.2"`, `"look-gl/0.3"` or `"look-gl/0.4"` (required) | |
 | `ssaa` | whole number 1 to 4 (2) | The scene is drawn this many times larger on each side and averaged down. |
 | `outline` | `colour` (scene's), `px` 0.5 to 8 (scene's), `scale` (1) | Lines where the face changes, in the colour and width of the object in front; an object's own outline wins over `colour` and `px`; `scale` multiplies every width. Decals without an outline draw none. |
 | `haze` | `colour`, `far` (required), `near` (0), `strength` 0 to 1 (1) | Colour pulled toward `colour` with the view distance between `near` and `far`, in scene units. The background is left alone. |
@@ -152,6 +152,7 @@ out-of-range numbers are refused at load with the JSON pointer of the key (`src/
 | `grain`, `vignette` (0.2) | `after_upscale` true or false (false) | With a grid: run after the upscale, at output pixels, instead of at the grid size. Only with `grid`. |
 | `light` (0.3) | `ambient`, `key`, `points`, `clamp`, `contact`; every part optional | Light computed from depth, position and emitters, multiplied by the surface colour. See below. |
 | `palette` (0.3) | `lut` and `sha256` (required), `dither` 0 to 1 (0), `matrix` `"bayer4"` or `"bayer8"` (`"bayer4"`) | Snaps the frame to a palette, with an ordered dither between two entries of one ramp. Needs `grid`. See below. |
+| `sprites` (0.4) | `{ name: { atlas, sha256, cell: [w, h], count } }`, 1 to 16 names of `a-z`, `0-9`, `_` | Texture atlases that sprite objects of the scene show. See below. |
 
 Colours are `#rrggbb`.
 
@@ -159,7 +160,8 @@ Colours are `#rrggbb`.
 bytes as ever, and the 0.2 keys in a look that says 0.1 are refused (the message names the format that has them). A
 0.2 look without `grid` draws the bytes of the same look as 0.1. `look-gl/0.3` is 0.2 plus `light`, `palette` and
 `bloom.land` by the same rule: a 0.3 look without them draws the bytes of the 0.2 (and so the 0.1) look, and a look
-that says an earlier format and has them is refused with the format that has them named.
+that says an earlier format and has them is refused with the format that has them named. `look-gl/0.4` is 0.3 plus
+`sprites` by the same rule; without a sprite in the look the shader sources are those of 0.3, so the bytes are too.
 
 ### The pixel grid (`grid`, look-gl/0.2)
 
@@ -247,6 +249,34 @@ so the output holds only palette colours (unless grain or vignette run after the
   index on every machine. A cell that holds a palette colour is represented by that colour, so each palette colour maps to itself;
   two palette colours in one cell are reported, and the lower index wins. The kit ships only neutral palettes, for tests
   (`test/palettes/neutral.json`) and for the example below; a film's own ramps live with the film.
+
+### Sprite objects (`sprites`, look-gl/0.4)
+
+A sprite is a texture atlas of equal cells and a frame index into it (`src/sprite-binding.js`). The scene format has no
+bitmap object, so a sprite object is an ordinary flat polygon of the scene, a rectangle, whose id ends in the segment
+`sprite-<name>-<cell>` (`"fish.turn.h07.sprite-coho-7"` shows cell 7 of the atlas `coho`). It keeps every scene rule:
+its place, its depth against other objects, its group and timeline, its draw order (decals in file order), so other
+objects pass in front of it or behind it. The player replaces the polygon's colour with the cell, mapped over the
+polygon's box as drawn (after any grid snap), read by exact texel fetches: nearest, never filtered, scaled by its own
+rule or rotated. A texel with alpha under half is dropped, so what lies behind shows through. Palette snap, light,
+haze and the rest then treat its pixels as any object's. Every CPU tool still reads the scene as plain polygons.
+
+```json
+"sprites": { "coho": { "atlas": "coho.atlas.png", "sha256": "<64 hex>", "cell": [167, 97], "count": 32 } }
+```
+
+- **Atlas.** An 8-bit RGBA PNG, relative to the look file, its width and height whole multiples of `cell`, holding at
+  least `count` cells row-major. `sha256` is over the decoded pixels: SHA-256 of `"atlas1"`, the width and the height
+  (32-bit big endian) and the RGBA bytes (`src/sprite-atlas-assets.js`, `atlasHash`); the render report's look hash
+  includes it. All atlases are stacked into one texture of at most 8192 a side.
+- **Whole pixels.** On a grid, a polygon of `w x h` art pixels shows a `w x h` cell one texel an art pixel. A
+  heading, a pose or any other change of picture is a change of cell on a whole frame (the scene shows one cell's
+  polygon and hides the others); the player never rotates a sprite.
+- **Outlines.** Draw a sprite's line into its cells (one outer line of the finished picture) and write the polygon as
+  a decal (`"outline": false`). An outlined sprite object gets the look's line round its visible texels.
+- **Refusals.** A scene whose sprite id names a sprite the look does not hold, or a cell beyond `count`, is refused at
+  load (`FSGL0002`), and so is one with sprite ids under a look without `sprites`. A frame holds at most 1024 sprite
+  objects. A sprite that emits lights the frame with its polygon's colour, not its texels.
 
 ## Example looks
 
