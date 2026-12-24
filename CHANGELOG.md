@@ -33,6 +33,27 @@ All notable changes to the crates in this workspace. The crates share one versio
   test that they validate and still build to the look's hash.
 - `flatshade`: the FS0101 error for an unsupported `format` has new `expected` and `hint` text (the code and pointer
   are unchanged).
+- `flatshade`: `overlay` draws a scene's labels and captions over picture frames that another program rendered and writes YUV
+  4:2:0 frames for an encoder, the bytes ffmpeg gives for the same blend, fades and conversion (compared with 9.1 on Apple silicon); in
+  the library, `Overlay` and `Fade`.
+- `flatshade`: `ids` writes the entity-id buffers of many times in one run, without drawing the pictures; in the library,
+  `Renderer::render_ids` and `ids_in_order`. `check` has `--threads` (`check_on_threads`) and draws no pictures either. The
+  reports are the same.
+- `flatshade`: text that does not change is rasterised once, shapes hidden behind an opaque one are not drawn, and an object
+  in a group at scale 0 costs nothing. Every frame has the same bytes as before.
+- `flatshade-wasm`: `SceneHandle::tables_generation` and `drawn_flags` let a renderer keep the tables it parsed until they
+  change. `flatshade-gl` uses them: run `npm run build-wasm` after an update.
+- `flatshade-gl`: `render` hands frames over at the grid size, packed as the change from the frame before, or for other looks
+  as raw pixels instead of PNGs; a frame whose draw inputs did not change is not drawn again. The bytes written are the same.
+  `--art-size` and `--packed` write the small frames.
+- `flatshade-gl`: `render-parts` draws several frame ranges of several scenes side by side in one browser and checks their
+  draw order, delivered frames included.
+- `flatshade-gl`: `verify-order` uses two browsers instead of one for each order, hashes a look with a grid at its grid size
+  (and compares those frames with the full canvas once), and has one order more, `capture`: the frames as `render` takes them.
+- `flatshade-gl`: haze and bloom at strength 0 are left out, and a grade pass that only clamped before a palette snap. The
+  frames are the same.
+- `vidlint`: the picture analysis gives ffmpeg's scaler four threads. On a machine with many cores that takes a sixth less
+  processor time; the report is the same.
 
 ## 0.0.1 (2026-12-01)
 
