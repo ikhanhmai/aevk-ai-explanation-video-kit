@@ -10,6 +10,7 @@ use crate::json::{self, describe, quote, Fields, Sink};
 use crate::scene::*;
 use serde_json::Value;
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// The base value of `format`: the format every release reads.
 pub const FORMAT: &str = "flatshade/0.0";
@@ -25,6 +26,12 @@ pub const MAX_FACES: usize = 65_535;
 const COORD_LIMIT: f64 = 1.0e6;
 const MAX_PROFILE: usize = 256;
 const EPS_TIME: f64 = 1e-9;
+
+/// A number no other scene loaded by this program has.
+fn next_serial() -> usize {
+    static LAST: AtomicUsize = AtomicUsize::new(0);
+    LAST.fetch_add(1, Ordering::Relaxed) + 1
+}
 
 impl Scene {
     /// Parses and validates a scene.
@@ -191,6 +198,7 @@ fn load(root: &Value, fonts: &FontSet, sink: &mut Sink) -> Option<Scene> {
         }
     }
     Some(Scene {
+        serial: next_serial(),
         meta: meta?,
         style: style?,
         camera,

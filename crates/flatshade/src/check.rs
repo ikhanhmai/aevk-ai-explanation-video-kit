@@ -8,6 +8,7 @@ use crate::render::{caption_area, caption_boxes, EntityKind, Frame, RenderOption
 use crate::scene::Scene;
 use std::collections::BTreeMap;
 use std::fmt;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// A time in seconds without floating-point noise such as 0.30000000000000004: at most four
 /// decimals, and no trailing zeros.
@@ -382,6 +383,7 @@ fn faults_in(
         if !is_text(e.kind) {
             // the entity alone, unoccluded, sampled exactly like the id buffer
             let (mut y_lo, mut y_hi) = (h, 0usize);
+            let (mut x_lo, mut x_hi) = (w, 0usize);
             for t in &renderer.geom.stris[extra.tri0..extra.tri1] {
                 let y0 = (t.bb[1] - off).ceil().max(0.0);
                 let y1 = (t.bb[3] - off).floor().min(hf - 1.0);
@@ -396,14 +398,18 @@ fn faults_in(
                             scratch[y * w + a as usize..=y * w + b as usize].fill(1);
                             y_lo = y_lo.min(y);
                             y_hi = y_hi.max(y);
+                            x_lo = x_lo.min(a as usize);
+                            x_hi = x_hi.max(b as usize);
                         }
                     }
                 }
             }
             let mut proj_px = 0u32;
             if y_hi >= y_lo {
-                for v in &scratch[y_lo * w..(y_hi + 1) * w] {
-                    proj_px += *v as u32;
+                for y in y_lo..=y_hi {
+                    for v in &scratch[y * w + x_lo..=y * w + x_hi] {
+                        proj_px += *v as u32;
+                    }
                 }
                 if e.kind == EntityKind::Arrow {
                     // text drawn over this arrow: count the arrow's own pixels inside each text box
@@ -433,7 +439,9 @@ fn faults_in(
                         }
                     }
                 }
-                scratch[y_lo * w..(y_hi + 1) * w].fill(0);
+                for y in y_lo..=y_hi {
+                    scratch[y * w + x_lo..=y * w + x_hi].fill(0);
+                }
             }
             // "hidden" means occluded by something else; an entity with no area inside the frame
             // is off-frame instead, and one that is less than half opaque never owns pixels
@@ -504,6 +512,11 @@ fn faults_in(
 /// one that reaches beyond the frame or into its margin is reported however briefly it is shown.
 /// The report is deterministic.
 pub fn check(scene: &Scene, opts: &CheckOptions) -> CheckReport {
+    check_on_threads(scene, opts, 1)
+}
+
+/// [`check()`] on several threads. The thread count changes the speed and nothing else.
+pub fn check_on_threads(scene: &Scene, opts: &CheckOptions, threads: usize) -> CheckReport {
     let duration = scene.duration();
     // keep the sweep finite whatever the caller passes
     let step = if opts.step > 0.0 && opts.step.is_finite() {
@@ -512,59 +525,103 @@ pub fn check(scene: &Scene, opts: &CheckOptions) -> CheckReport {
         0.1
     };
     let persist = opts.persist.max(1);
-    let ropts = RenderOptions {
-        samples: 1,
-        outlines: false,
-        size: opts.size,
-        ..RenderOptions::default()
-    };
-    let (w, h) = Renderer::output_size(scene, &ropts);
+    let (w, h) = Renderer::output_size(
+        scene,
+        &RenderOptions {
+            size: opts.size,
+            ..RenderOptions::default()
+        },
+    );
     let margin = match opts.margin {
         Some(m) if m >= 0.0 && m.is_finite() => m,
         _ => (0.02 * w.min(h) as f64).round(),
     };
     let captions = caption_area(scene, w, h);
-    let mut renderer = Renderer::new();
-    let mut frame = Frame::default();
-    let mut scratch = vec![0u8; w * h];
-    let mut entities: Vec<EntitySummary> = Vec::new();
-    let mut open: BTreeMap<(Rule, usize, usize), Run> = BTreeMap::new();
-    let mut closed: Vec<((Rule, usize, usize), Run)> = Vec::new();
     let time_of = |i: usize| i as f64 * step;
     let mut samples = 0;
     while time_of(samples) < duration {
-        let i = samples;
         samples += 1;
-        renderer.render(scene, time_of(i), &ropts, &mut frame);
-        let counts = frame.pixel_counts();
-        if entities.is_empty() {
-            entities = frame
-                .entities
-                .iter()
-                .map(|e| EntitySummary {
+    }
+
+    // Samples are independent: every worker takes the next one, keeps its own sums per entity, and hands the faults back
+    // with the number of their sample.
+    let next = AtomicUsize::new(0);
+    let work = || {
+        let mut renderer = Renderer::new();
+        let mut frame = Frame::default();
+        let mut scratch = vec![0u8; w * h];
+        let mut entities: Vec<EntitySummary> = Vec::new();
+        let mut found: Vec<(usize, Vec<Fault>)> = Vec::new();
+        loop {
+            let i = next.fetch_add(1, Ordering::Relaxed);
+            if i >= samples {
+                return (entities, found);
+            }
+            renderer.render_ids(scene, time_of(i), opts.size, &mut frame);
+            let counts = frame.pixel_counts();
+            if entities.is_empty() {
+                entities.extend(frame.entities.iter().map(|e| EntitySummary {
                     id: e.id.clone(),
                     kind: e.kind,
                     samples_drawn: 0,
                     samples_visible: 0,
                     max_pixels: 0,
-                })
+                }));
+            }
+            for (ei, e) in frame.entities.iter().enumerate() {
+                let s = &mut entities[ei];
+                s.samples_drawn += usize::from(e.drawn);
+                s.samples_visible += usize::from(counts[ei] > 0);
+                s.max_pixels = s.max_pixels.max(counts[ei]);
+            }
+            let faults = faults_in(
+                &renderer,
+                &frame,
+                opts,
+                margin,
+                captions,
+                &mut scratch,
+                &counts,
+            );
+            if !faults.is_empty() {
+                found.push((i, faults));
+            }
+        }
+    };
+    let parts = if threads <= 1 {
+        vec![work()]
+    } else {
+        std::thread::scope(|scope| {
+            let workers: Vec<_> = (0..threads.min(samples.max(1)))
+                .map(|_| scope.spawn(work))
                 .collect();
+            workers
+                .into_iter()
+                .map(|w| w.join().unwrap_or_else(|p| std::panic::resume_unwind(p)))
+                .collect()
+        })
+    };
+    let mut entities: Vec<EntitySummary> = Vec::new();
+    let mut by_sample: Vec<Vec<Fault>> = Vec::new();
+    by_sample.resize_with(samples, Vec::new);
+    for (sums, found) in parts {
+        if entities.is_empty() {
+            entities = sums;
+        } else {
+            for (s, more) in entities.iter_mut().zip(sums) {
+                s.samples_drawn += more.samples_drawn;
+                s.samples_visible += more.samples_visible;
+                s.max_pixels = s.max_pixels.max(more.max_pixels);
+            }
         }
-        for (ei, e) in frame.entities.iter().enumerate() {
-            let s = &mut entities[ei];
-            s.samples_drawn += usize::from(e.drawn);
-            s.samples_visible += usize::from(counts[ei] > 0);
-            s.max_pixels = s.max_pixels.max(counts[ei]);
+        for (i, faults) in found {
+            by_sample[i] = faults;
         }
-        let faults = faults_in(
-            &renderer,
-            &frame,
-            opts,
-            margin,
-            captions,
-            &mut scratch,
-            &counts,
-        );
+    }
+
+    let mut open: BTreeMap<(Rule, usize, usize), Run> = BTreeMap::new();
+    let mut closed: Vec<((Rule, usize, usize), Run)> = Vec::new();
+    for (i, faults) in by_sample.into_iter().enumerate() {
         // runs that did not continue into this sample are over
         let ended: Vec<(Rule, usize, usize)> = open
             .keys()

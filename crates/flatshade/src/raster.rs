@@ -273,6 +273,37 @@ fn floor_m1(x: f64) -> i32 {
     }
 }
 
+/// Writes which entity owns each pixel of a `w` x `h` frame, as [`Raster::render`] finds it at one sample per pixel,
+/// when every triangle is on the overlay plane. There is then no depth to test against: a pixel is the last triangle's
+/// over its centre, or nobody's when that one is less than half opaque. False, and nothing of use in `ids`, for a frame
+/// with opaque triangles, or with one whose depth does not fit the renderer's 32 bits.
+pub(crate) fn paint_ids(f: &FrameGeom, w: usize, h: usize, ids: &mut Vec<u16>) -> bool {
+    let plain = |t: &STri| t.overlay && t.z0.abs().max(t.zx.abs()).max(t.zy.abs()) < 1.0e30;
+    if !f.stris.iter().all(plain) {
+        return false;
+    }
+    let nobody = f.pal[0].ent;
+    ids.clear();
+    ids.resize(w * h, nobody);
+    for t in &f.stris {
+        let face = &f.pal[t.id as usize];
+        let owner = if face.alpha >= 128 { face.ent } else { nobody };
+        let last_row = floor_m1(t.bb[3] - 0.5).min(h as i32 - 1);
+        for y in ceil0(t.bb[1] - 0.5)..=last_row {
+            let Some((lo, hi)) = t.span(y as f64 + 0.5) else {
+                continue;
+            };
+            let a = ceil0(lo - 0.5);
+            let b = floor_m1(hi - 0.5).min(w as i32 - 1);
+            if a <= b {
+                let row = y as usize * w;
+                ids[row + a as usize..=row + b as usize].fill(owner);
+            }
+        }
+    }
+    true
+}
+
 impl Raster {
     pub fn new(w: usize, h: usize) -> Raster {
         let (tw, th) = (w.div_ceil(T), h.div_ceil(T));
@@ -567,9 +598,39 @@ impl Raster {
                     lz[..l * l].iter_mut().for_each(|z| *z = f32::INFINITY);
                     lid[..l * l].iter_mut().for_each(|i| *i = bg_face);
                 }
+                // Overlays come last in the bin and each takes the samples it passes from those before it. So once
+                // the opaque triangles are in, the last overlay that takes the whole tile hides every earlier one.
+                let overlays =
+                    bin.partition_point(|&e| !f.stris[(e & 0x7FFF_FFFF) as usize].overlay);
+                let mut from = overlays;
                 for (bi, &e) in bin.iter().enumerate() {
-                    if bi == cover {
+                    if bi == cover || (overlays..from).contains(&bi) {
                         continue;
+                    }
+                    if bi == overlays {
+                        for (k, &e) in bin.iter().enumerate().skip(overlays + 1).rev() {
+                            if e >> 31 == 0 {
+                                continue;
+                            }
+                            let t = &f.stris[(e & 0x7FFF_FFFF) as usize];
+                            let zx_s = (t.zx * inv_s) as f32;
+                            let zbase = t.z0 + t.zx * (ox + half);
+                            let takes_all = (0..l).all(|j| {
+                                let yc = oy + (j as f64 + 0.5) * inv_s;
+                                let zrow = (zbase + t.zy * yc) as f32;
+                                lz[j * l..j * l + l]
+                                    .iter()
+                                    .zip(&RAMP[..l])
+                                    .fold(true, |all, (zd, &x)| all & (zrow + zx_s * x <= *zd))
+                            });
+                            if takes_all {
+                                from = k;
+                                break;
+                            }
+                        }
+                        if from > overlays {
+                            continue;
+                        }
                     }
                     let t = &f.stris[(e & 0x7FFF_FFFF) as usize];
                     let full = e >> 31 != 0;
@@ -626,6 +687,19 @@ impl Raster {
                 // resolve colour (box filter over the S x S samples) and the 1x id
                 let (pw, ph) = (T.min(w - tx * T), T.min(h - ty * T));
                 let mut last = (u32::MAX, [0u8; 3]);
+                if lid[1..l * l].iter().all(|id| *id == lid[0]) {
+                    // one id in the whole tile, so no boundary either: a flat colour
+                    let [r, g, b] = shade(pal, lid[0]);
+                    let ent = pal[top_face(pal, lid[0]) as usize].ent;
+                    for py in 0..ph {
+                        let row = (ty * T + py) * w + tx * T;
+                        for p in rgba[row * 4..(row + pw) * 4].chunks_exact_mut(4) {
+                            p.copy_from_slice(&[r, g, b, 255]);
+                        }
+                        ids[row..row + pw].fill(ent);
+                    }
+                    continue;
+                }
                 for py in 0..ph {
                     let out = ((ty * T + py) * w + tx * T) * 4;
                     let iout = (ty * T + py) * w + tx * T;

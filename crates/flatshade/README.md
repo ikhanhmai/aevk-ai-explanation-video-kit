@@ -164,6 +164,31 @@ Frame `i` shows the time `i / fps`; the number of frames is `duration * fps`, ro
 `render --out` creates the directory when it is missing, and refuses one that already holds frames
 with a higher number than it would write, so that frames of two renders are never mixed.
 
+### overlay
+
+Draws the labels and captions of a scene over picture frames that another program rendered, and
+writes the frames to standard output as raw YUV 4:2:0 (`yuv420p`, BT.709, limited range), ready for
+an encoder. The scene's solid objects are not drawn. The picture must have one frame for each frame
+of the scene; it may be smaller than the scene by a whole factor, and every picture pixel then
+becomes a block.
+
+```sh
+some-renderer | flatshade overlay text.json --picture 480x270 --fade out:66.2:0.8:#222222 | \
+  ffmpeg -f rawvideo -pix_fmt yuv420p -color_range tv -colorspace bt709 -s 1920x1080 -r 30 -i - film.mp4
+```
+
+| Option | Meaning |
+|---|---|
+| `--picture <WxH>` | Read raw RGBA frames of this size from standard input. |
+| `--packed <file>` | Read the frames `flatshade-gl render --packed` writes. Repeatable: the files, or named pipes, follow each other in time and are read at the same time. A frame that was damaged on the way is refused. |
+| `--fade <in\|out>:<start>:<seconds>[:<#rrggbb>]` | Fade the finished frames, text included, from a colour or to one (default black). Repeatable. |
+| `--fps <n\|n/d>` | Frame rate. Default: the scene's own. |
+
+The bytes are those of ffmpeg blending the text over the picture in planar RGB, fading with its
+`fade` filter and converting with `scale=out_color_matrix=bt709:out_range=tv`, so a pipeline can
+change over without a changed frame. That is measured with ffmpeg 9.1 on Apple silicon; its scaler has
+other code for other processors, which may round a value differently.
+
 ### Options that still, render and hash share
 
 | Option | Meaning |
@@ -250,6 +275,23 @@ What it does not catch:
   "visible" while faded.
 - Slivers thinner than a pixel: the check renders with one sample per pixel.
 - Captions against the audio they belong to: the check never sees the audio.
+
+`--threads <n>` sets the worker threads (default: one per CPU); the report does not depend on it.
+
+### ids
+
+Writes which entity owns each pixel at each of the given times, as `still --ids` does with
+`--samples 1`, to standard output in one go, for a program to read. First one line of JSON: `width`,
+`height`, `rows` (the first and the one after the last), `times`, and `entities`, each with its `id`,
+`kind` and the `value` it has in the buffers (0 is the background). Then for each time one byte per
+entity, 1 when something of it was drawn, and the rows of the buffer as 16-bit little-endian values.
+
+```sh
+flatshade ids scene.json --at 0,0.5,1 --rows 800:1037 | my-check
+```
+
+Options: `--at <t[,t...]>` (required), `--rows <a:b>` (only these pixel rows), `--size`, `--scale`
+and `--threads`, as for `check`.
 
 ### hash
 
@@ -657,7 +699,8 @@ no file.
 `frame_geometry` and `GeometryExporter` give the triangles of a frame without drawing them (see
 "Geometry export").
 
-Also in the library: `EXAMPLE_SCENE`, the text of `scenes/hydraulic-press.json`;
+Also in the library: `Overlay` and `Fade`, the text of a scene over frames drawn elsewhere;
+`Renderer::render_ids` and `ids_in_order`, entity ids without the pictures; `EXAMPLE_SCENE`, the text of `scenes/hydraulic-press.json`;
 `BUNDLED_FONT_LICENCE`, the licence text of the built-in fonts; and `Display` for a `Finding`,
 which gives the line `flatshade check` prints for it.
 
