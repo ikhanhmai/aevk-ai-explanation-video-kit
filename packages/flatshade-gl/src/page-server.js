@@ -1,5 +1,5 @@
 // A local static server for the player page, bound to 127.0.0.1 on a free port, plus a sink the
-// page POSTs PNG bytes to. Nothing else is reachable: only the page, its shaders, the look
+// page POSTs frames to. Nothing else is reachable: only the page, its shaders, the look
 // validator, three.js and the wasm package are served.
 import { randomBytes } from "node:crypto";
 import { createServer } from "node:http";
@@ -16,7 +16,7 @@ const MOUNTS = [
   ["/", join(root, "page")],
 ];
 
-/** The most one POST to the sink may carry: one 4K PNG fits with room to spare. */
+/** The most one POST to the sink may carry: the pixels of one 4K frame fit with room to spare. */
 export const MAX_SINK_BYTES = 64 * 1024 * 1024;
 
 /**

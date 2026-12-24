@@ -59,6 +59,7 @@ jobs:
       # ffmpeg is installed below, so a test that cannot find it is a failure, not a skip.
       VIDLINT_REQUIRE_FFMPEG: 1
       AEVK_REQUIRE_FFMPEG: 1
+      FLATSHADE_REQUIRE_FFMPEG: 1
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:

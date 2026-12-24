@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 // The `flatshade-gl` command: still and hash (cli-still-hash.js), and the capture driver's render,
-// verify-order and reap.
+// render-parts, verify-order and reap.
 import { pathToFileURL } from "node:url";
 
 const DRIVER_COMMANDS = {
   render: async (argv) => (await import("./cli-render-raw.js")).renderRaw(argv),
+  "render-parts": async (argv) => (await import("./cli-render-parts.js")).renderParts(argv),
   "verify-order": async (argv) => (await import("./cli-verify-order.js")).verifyOrder(argv),
   reap: async (argv) => (await import("./cli-reap.js")).reap(argv),
 };

@@ -2,8 +2,9 @@
 
 use crate::geom::{self, Mesh, E_BOUNDARY, E_INTERNAL};
 use crate::load::MAX_FRAME_SIDE;
-use crate::raster::{FrameGeom, Pal, Raster, RasterOpts, STri};
+use crate::raster::{paint_ids, FrameGeom, Pal, Raster, RasterOpts, STri};
 use crate::scene::{rgb_u8, Evaluated, Scene, Shape, ZSpec};
+use std::borrow::Cow;
 
 /// How edges are smoothed.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -110,10 +111,21 @@ impl Frame {
     /// How many pixels each entity owns; index `n` belongs to `entities[n]`.
     pub fn pixel_counts(&self) -> Vec<u32> {
         let mut counts = vec![0u32; self.entities.len() + 1];
-        for &id in &self.ids {
-            if let Some(c) = counts.get_mut(id as usize) {
-                *c += 1;
+        // neighbours mostly belong to one entity: count runs, not pixels
+        let mut rest = &self.ids[..];
+        while let Some(&id) = rest.first() {
+            let mut run = 0;
+            while let Some(next) = rest.get(run..run + 16) {
+                if next.iter().any(|&n| n != id) {
+                    break;
+                }
+                run += 16;
             }
+            run += rest[run..].iter().take_while(|&&n| n == id).count();
+            if let Some(c) = counts.get_mut(id as usize) {
+                *c += run as u32;
+            }
+            rest = &rest[run..];
         }
         counts.remove(0);
         counts
@@ -145,7 +157,10 @@ pub struct Renderer {
     raster: Option<Raster>,
     pub(crate) geom: FrameGeom,
     pub(crate) extra: Vec<Extra>,
+    /// The meshes and colours of the last frame's objects, and the scene they are from: an object nothing animates
+    /// keeps them from frame to frame.
     built: Vec<Built>,
+    built_of: Option<usize>,
     scr: Vec<Clipped>,
     /// Whether `build` also records the vertices of every triangle it hands the rasteriser.
     pub(crate) capture: bool,
@@ -156,6 +171,8 @@ pub struct Renderer {
     /// Per object, in file order, the screen point its rigid motion carries: filled only when
     /// `capture` is set (see `FrameGeometry::anchors`).
     pub(crate) anchors: Vec<Option<[f64; 2]>>,
+    #[cfg(feature = "text")]
+    texts: crate::text::TextCache,
 }
 
 /// One vertex of an exported triangle: screen x and y in pixels, NDC depth with the layer bias
@@ -203,13 +220,95 @@ fn unit_or(a: [f64; 3], fallback: [f64; 3]) -> [f64; 3] {
     }
 }
 
+/// Makes entity `at` of a frame a fresh one. The frame may be the last one's: its ids are mostly the same, and writing
+/// thousands of them again costs more than looking.
+fn set_entity(entities: &mut Vec<Entity>, at: usize, id: &str, kind: EntityKind) {
+    match entities.get_mut(at) {
+        Some(e) => {
+            if e.id != id {
+                e.id = id.to_string();
+            }
+            e.kind = kind;
+            e.drawn = false;
+            e.bbox = None;
+        }
+        None => entities.push(Entity {
+            id: id.to_string(),
+            kind,
+            drawn: false,
+            bbox: None,
+        }),
+    }
+}
+
+/// What a frame needs of an object's shape: a pure function of it.
 struct Built {
+    kind: EntityKind,
     mesh: Option<Mesh>,
     colors: Vec<[u8; 3]>,
     layer: i32,
     overlay: bool,
     alpha: f64,
     outline: bool,
+}
+
+impl Built {
+    fn of(shape: &Shape) -> Built {
+        match shape {
+            Shape::Prism(p) => Built {
+                kind: EntityKind::Scenery,
+                mesh: if p.opacity > 0.0 {
+                    geom::prism(p)
+                } else {
+                    None
+                },
+                colors: match p.z {
+                    ZSpec::Flat(_) => vec![rgb_u8(p.fill)],
+                    ZSpec::Range(_) => {
+                        let side = rgb_u8(p.side_fill.unwrap_or(p.fill));
+                        let mut c = vec![side; p.profile.len() + 2];
+                        c[0] = rgb_u8(p.fill);
+                        c
+                    }
+                },
+                layer: p.layer,
+                overlay: !p.outline || p.opacity < 1.0,
+                alpha: p.opacity,
+                outline: p.outline,
+            },
+            Shape::Cyl(c) => Built {
+                kind: EntityKind::Scenery,
+                mesh: Some(geom::cyl(c)),
+                colors: vec![rgb_u8(c.fill); 3],
+                layer: 0,
+                overlay: !c.outline,
+                alpha: 1.0,
+                outline: c.outline,
+            },
+            Shape::Arrow(a) => Built {
+                kind: EntityKind::Arrow,
+                mesh: if a.opacity > 0.0 {
+                    geom::arrow(a)
+                } else {
+                    None
+                },
+                colors: vec![rgb_u8(a.fill)],
+                layer: a.layer,
+                overlay: !a.outline || a.opacity < 1.0,
+                alpha: a.opacity,
+                outline: a.outline,
+            },
+            Shape::Label(l) => Built {
+                kind: EntityKind::Label,
+                mesh: None,
+                colors: vec![rgb_u8(l.fill)],
+                layer: 0,
+                overlay: false,
+                alpha: 1.0,
+                outline: true,
+            },
+        }
+    }
 }
 
 /// A vertex in camera space: right, up, and distance along the view direction.
@@ -289,11 +388,14 @@ impl Renderer {
             },
             extra: Vec::new(),
             built: Vec::new(),
+            built_of: None,
             scr: Vec::new(),
             capture: false,
             exported: Vec::new(),
             face0: Vec::new(),
             anchors: Vec::new(),
+            #[cfg(feature = "text")]
+            texts: crate::text::TextCache::default(),
         }
     }
 
@@ -334,7 +436,40 @@ impl Renderer {
         }
         #[cfg(feature = "text")]
         if opts.text {
-            self.draw_overlay(scene, t, &ev, px, frame);
+            self.draw_overlay(scene, t, &ev, px, frame, true);
+        }
+    }
+
+    /// Renders which entity owns each pixel of the frame at time `t`, and which were drawn: the
+    /// [`ids`](Frame::ids) and [`entities`](Frame::entities) that [`Renderer::render`] gives with one sample per
+    /// pixel and text. The colours are not part of it: what `frame.rgba` holds afterwards means nothing.
+    pub fn render_ids(
+        &mut self,
+        scene: &Scene,
+        t: f64,
+        size: Option<(u32, u32)>,
+        frame: &mut Frame,
+    ) {
+        let opts = RenderOptions {
+            samples: 1,
+            outlines: false,
+            size,
+            ..RenderOptions::default()
+        };
+        let (w, h) = Self::output_size(scene, &opts);
+        let px = h as f64 / scene.meta.height as f64;
+        frame.width = w as u32;
+        frame.height = h as u32;
+        let t = scene.clamp_time(t);
+        let ev = scene.eval(t);
+        self.build(scene, &ev, w, h, px, frame);
+        let painted = paint_ids(&self.geom, w, h, &mut frame.ids);
+        if !painted {
+            self.render(scene, t, &opts, frame);
+        }
+        #[cfg(feature = "text")]
+        if painted {
+            self.draw_overlay(scene, t, &ev, px, frame, false);
         }
     }
 
@@ -389,7 +524,6 @@ impl Renderer {
         g.line = rgb_u8(scene.style.line);
         g.line_px = scene.style.line_px * px;
         g.ov_strength = 0;
-        frame.entities.clear();
         self.extra.clear();
         let mut face0s = std::mem::take(&mut self.face0);
         face0s.clear();
@@ -398,75 +532,21 @@ impl Renderer {
         exported.clear();
 
         let built = &mut self.built;
-        built.clear();
-        for (o, shape) in scene.objects.iter().zip(&ev.shapes) {
-            let (kind, b) = match shape.as_ref() {
-                Shape::Prism(p) => {
-                    let colors = match p.z {
-                        ZSpec::Flat(_) => vec![rgb_u8(p.fill)],
-                        ZSpec::Range(_) => {
-                            let mut c =
-                                vec![rgb_u8(p.side_fill.unwrap_or(p.fill)); p.profile.len() + 2];
-                            c[0] = rgb_u8(p.fill);
-                            c
-                        }
-                    };
-                    let mesh = if p.opacity > 0.0 {
-                        geom::prism(p)
-                    } else {
-                        None
-                    };
-                    let b = Built {
-                        mesh,
-                        colors,
-                        layer: p.layer,
-                        overlay: !p.outline || p.opacity < 1.0,
-                        alpha: p.opacity,
-                        outline: p.outline,
-                    };
-                    (EntityKind::Scenery, b)
-                }
-                Shape::Cyl(c) => {
-                    let b = Built {
-                        mesh: Some(geom::cyl(c)),
-                        colors: vec![rgb_u8(c.fill); 3],
-                        layer: 0,
-                        overlay: !c.outline,
-                        alpha: 1.0,
-                        outline: c.outline,
-                    };
-                    (EntityKind::Scenery, b)
-                }
-                Shape::Arrow(a) => {
-                    let mesh = if a.opacity > 0.0 {
-                        geom::arrow(a)
-                    } else {
-                        None
-                    };
-                    let b = Built {
-                        mesh,
-                        colors: vec![rgb_u8(a.fill)],
-                        layer: a.layer,
-                        overlay: !a.outline || a.opacity < 1.0,
-                        alpha: a.opacity,
-                        outline: a.outline,
-                    };
-                    (EntityKind::Arrow, b)
-                }
-                Shape::Label(l) => {
-                    let b = Built {
-                        mesh: None,
-                        colors: vec![rgb_u8(l.fill)],
-                        layer: 0,
-                        overlay: false,
-                        alpha: 1.0,
-                        outline: true,
-                    };
-                    (EntityKind::Label, b)
-                }
-            };
+        let same_scene = self.built_of == Some(scene.serial);
+        self.built_of = Some(scene.serial);
+        if !same_scene {
+            built.clear();
+        }
+        for (ei, (o, shape)) in scene.objects.iter().zip(&ev.shapes).enumerate() {
+            // a borrowed shape is the scene's own: what was built from it still holds
+            match (built.get_mut(ei), shape) {
+                (Some(_), Cow::Borrowed(_)) => {}
+                (Some(b), Cow::Owned(shape)) => *b = Built::of(shape),
+                (None, shape) => built.push(Built::of(shape)),
+            }
+            let b = &built[ei];
             face0s.push(g.pal.len() as u32);
-            let ent = frame.entities.len() as u16 + 1;
+            let ent = ei as u16 + 1;
             let a = b.alpha.clamp(0.0, 1.0);
             for c in &b.colors {
                 let (alpha, edge) = if b.overlay {
@@ -488,30 +568,27 @@ impl Renderer {
                     ent,
                 });
             }
-            frame.entities.push(Entity {
-                id: o.id.clone(),
-                kind,
-                drawn: false,
-                bbox: None,
-            });
+            set_entity(&mut frame.entities, ei, &o.id, b.kind);
             self.extra.push(Extra {
                 owns: !b.overlay || (a * 256.0 + 0.5).floor() >= 128.0,
                 ..Extra::default()
             });
-            built.push(b);
         }
+        let mut entities = scene.objects.len();
         if scene.captions.is_some() {
-            frame.entities.push(Entity {
-                id: "captions".to_string(),
-                kind: EntityKind::Captions,
-                drawn: false,
-                bbox: None,
-            });
+            set_entity(
+                &mut frame.entities,
+                entities,
+                "captions",
+                EntityKind::Captions,
+            );
+            entities += 1;
             self.extra.push(Extra {
                 owns: true,
                 ..Extra::default()
             });
         }
+        frame.entities.truncate(entities);
 
         // The anchor of each object: the screen point that moves with it when its outermost group
         // or the camera moves it, so a renderer on a coarse pixel grid can shift the whole object
@@ -549,6 +626,25 @@ impl Renderer {
                 // the groups the object follows move its vertices before the camera sees them
                 let xf = ev.xf.get(ei).copied().flatten();
                 let place = |p: [f64; 3]| xf.map_or(p, |x| x.apply(p));
+                if xf.is_some_and(|x| x.is_point()) {
+                    // Every vertex lands on one point, so no triangle has an area. What is left of the object is what
+                    // trying them all would leave: that point as its box, and as an edge.
+                    extra.tri1 = extra.tri0;
+                    let point = mesh.tris.first().map(|t| to_cam(place(t.p[0])));
+                    let Some(at) = point.filter(|c| c.w >= near).map(to_screen) else {
+                        continue;
+                    };
+                    if b.kind == EntityKind::Arrow && 0.0 < TINY_ARROW * g.line_px {
+                        continue;
+                    }
+                    if mesh.double_sided {
+                        g.segs.push([at[0], at[1], at[0], at[1]]);
+                    }
+                    if at[0].is_finite() && at[1].is_finite() {
+                        frame.entities[ei].bbox = Some([at[0], at[1], at[0], at[1]]);
+                    }
+                    continue;
+                }
                 for t in &mesh.tris {
                     let c = [
                         to_cam(place(t.p[0])),
@@ -669,82 +765,91 @@ impl Renderer {
         self.face0 = face0s;
     }
 
+    /// Draws the text of the frame; without `colours`, only into its ids and entities.
     #[cfg(feature = "text")]
-    fn draw_overlay(&mut self, scene: &Scene, t: f64, ev: &Evaluated, px: f64, frame: &mut Frame) {
-        use crate::text::{draw_text, TextStyle};
+    fn draw_overlay(
+        &mut self,
+        scene: &Scene,
+        t: f64,
+        ev: &Evaluated,
+        px: f64,
+        frame: &mut Frame,
+        colours: bool,
+    ) {
         let (w, h) = (frame.width as usize, frame.height as usize);
-        for (ei, shape) in ev.shapes.iter().enumerate() {
-            if let Shape::Label(l) = shape.as_ref() {
-                let st = TextStyle {
-                    face: &l.font.face,
-                    size: l.font.size * px,
-                    letter_spacing: l.letter_spacing * px,
-                    fill: rgb_u8(l.fill),
-                    stroke: rgb_u8(l.stroke),
-                    stroke_px: l.stroke_px * px,
-                    shadow: l.shadow.map(|s| scale_shadow(s, px)),
-                };
-                let (cx, cy) = (l.pos[0] * w as f64, l.pos[1] * h as f64);
-                let ent = ei as u16 + 1;
-                if let Some(tb) = draw_text(
-                    &mut frame.rgba,
-                    &mut frame.ids,
-                    w,
-                    h,
-                    &l.text,
-                    cx,
-                    cy,
-                    l.scale,
-                    &st,
-                    ent,
-                ) {
-                    let e = &mut frame.entities[ei];
-                    e.bbox = Some(tb);
-                    e.drawn = true;
-                }
-            }
-        }
-        let Some(caps) = &scene.captions else { return };
-        let Some(chunk) = caps
-            .chunks
-            .iter()
-            .find(|c| t >= c.words[0].start && t < c.end)
-        else {
-            return;
-        };
-        let cs = &caps.style;
-        let st = caption_style(cs, px);
-        let ei = frame.entities.len() - 1;
-        for (i, (cx, _)) in caption_slots(chunk, &st, w).into_iter().enumerate() {
-            let wd = &chunk.words[i];
-            let scale = if t < wd.start {
-                0.0
-            } else {
-                match &cs.pop {
-                    Some(p) if p.dur > 0.0 => {
-                        p.from + (1.0 - p.from) * ((t - wd.start) / p.dur).min(1.0)
-                    }
-                    _ => 1.0,
-                }
+        self.texts.next_frame();
+        for_each_text(scene, t, ev, (w, h), px, &mut |ei, text, at, scale, st| {
+            let Some(run) = self.texts.run((w, h), text, at, scale, st) else {
+                return;
             };
-            let cy = cs.y * h as f64;
-            if let Some(tb) = draw_text(
-                &mut frame.rgba,
-                &mut frame.ids,
-                w,
-                h,
-                &wd.text,
-                cx,
-                cy,
-                scale,
-                &st,
-                ei as u16 + 1,
-            ) {
-                let e = &mut frame.entities[ei];
-                e.bbox = Some(union(e.bbox, tb));
-                e.drawn = true;
+            if colours {
+                run.paint(&mut frame.rgba, w);
             }
+            run.claim(&mut frame.ids, w, ei as u16 + 1);
+            let e = &mut frame.entities[ei];
+            e.bbox = Some(match e.kind {
+                EntityKind::Captions => union(e.bbox, run.ink),
+                _ => run.ink,
+            });
+            e.drawn = true;
+        });
+    }
+}
+
+/// Takes a run of text: the entity it belongs to (its index), the text, where its centre is, its scale and its style.
+#[cfg(feature = "text")]
+pub(crate) type DrawRun<'a> = dyn FnMut(usize, &str, (f64, f64), f64, &crate::text::TextStyle) + 'a;
+
+/// Calls `draw` with every run of text of the frame at time `t`, in drawing order.
+#[cfg(feature = "text")]
+pub(crate) fn for_each_text(
+    scene: &Scene,
+    t: f64,
+    ev: &Evaluated,
+    (w, h): (usize, usize),
+    px: f64,
+    draw: &mut DrawRun,
+) {
+    use crate::text::TextStyle;
+    for (ei, shape) in ev.shapes.iter().enumerate() {
+        if let Shape::Label(l) = shape.as_ref() {
+            let st = TextStyle {
+                face: &l.font.face,
+                size: l.font.size * px,
+                letter_spacing: l.letter_spacing * px,
+                fill: rgb_u8(l.fill),
+                stroke: rgb_u8(l.stroke),
+                stroke_px: l.stroke_px * px,
+                shadow: l.shadow.map(|s| scale_shadow(s, px)),
+            };
+            let at = (l.pos[0] * w as f64, l.pos[1] * h as f64);
+            draw(ei, &l.text, at, l.scale, &st);
         }
+    }
+    let Some(caps) = &scene.captions else { return };
+    let Some(chunk) = caps
+        .chunks
+        .iter()
+        .find(|c| t >= c.words[0].start && t < c.end)
+    else {
+        return;
+    };
+    let cs = &caps.style;
+    let st = caption_style(cs, px);
+    for (i, (cx, _)) in caption_slots(chunk, &st, w).into_iter().enumerate() {
+        let wd = &chunk.words[i];
+        let scale = if t < wd.start {
+            0.0
+        } else {
+            match &cs.pop {
+                Some(p) if p.dur > 0.0 => {
+                    p.from + (1.0 - p.from) * ((t - wd.start) / p.dur).min(1.0)
+                }
+                _ => 1.0,
+            }
+        };
+        let at = (cx, cs.y * h as f64);
+        draw(ev.shapes.len(), &wd.text, at, scale, &st);
     }
 }
 

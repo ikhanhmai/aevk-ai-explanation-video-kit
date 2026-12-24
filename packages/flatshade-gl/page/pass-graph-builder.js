@@ -63,6 +63,9 @@ export async function loadShaders(baseUrl = "/shaders/") {
   return Object.fromEntries(entries);
 }
 
+/** The most frames captured between two readbacks. */
+const ART_TILES = 20;
+
 const NEAREST = { minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, generateMipmaps: false };
 const LINEAR = { minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, generateMipmaps: false };
 const HALF = { type: THREE.HalfFloatType, format: THREE.RGBAFormat, depthBuffer: false, stencilBuffer: false };
@@ -276,14 +279,15 @@ export function buildPassGraph({ renderer, look, shaders, width, height, hasSoft
     uDither: { value: look.palette.dither }, uMatrixBits: { value: look.palette.matrix === "bayer8" ? 3 : 2 },
   }) : null;
 
-  const hazePass = look.haze ? post("haze.frag", {
+  // A pass that cannot change a pixel is left out: haze or bloom that a look names at strength 0.
+  const hazePass = look.haze?.strength > 0 ? post("haze.frag", {
     tColour: tex(), tAux: tex(), tId: tex(), uHaze: { value: hexToVec3(look.haze.colour) },
     uRange: { value: new THREE.Vector3(look.haze.near, look.haze.far, look.haze.strength) },
   }) : null;
 
   // bloom: fixed mip chain of half-output resolution downward
   let bloom = null;
-  if (look.bloom) {
+  if (look.bloom?.strength > 0) {
     const levels = look.bloom.levels;
     const sizes = [];
     for (let i = 0; i < levels; i++) {
@@ -309,7 +313,9 @@ export function buildPassGraph({ renderer, look, shaders, width, height, hasSoft
   const vignetteInGrade = look.vignette && !vignetteAfter;
   const vignetteUniform = (v) => (v ? new THREE.Vector3(v.strength, v.radius, v.softness) : new THREE.Vector3(0, 1, 1));
   const bloomLand = look.bloom?.land ?? 0;
-  const gradeOn = Boolean(look.bloom || look.key || look.grade || vignetteInGrade);
+  // The grade also clamps the colour to 0..1. Bloom at strength 0 keeps it for that, unless the palette snap follows,
+  // which clamps before it does anything else.
+  const gradeOn = Boolean(bloom || look.key || look.grade || vignetteInGrade || (look.bloom && !look.palette));
   let gradePass = null;
   if (gradeOn) {
     const key = look.key;
@@ -337,6 +343,19 @@ export function buildPassGraph({ renderer, look, shaders, width, height, hasSoft
       uVignette: { value: vignetteUniform(vignetteAfter ? look.vignette : null) }, uSize: { value: v2(width, height) },
     }, gridDefines)
     : post("resolve.frag", { tColour: tex(), uSsaa: { value: ssaa }, ...grainUniforms() });
+
+  // On a grid every output pixel of a block is the art pixel's, unless the last pass adds something per output pixel.
+  // Then the frame at one pixel an art pixel says it all, and the same pass can draw that instead (its grid is 1): into a
+  // tile of a target that holds ART_TILES frames, which are read back in one go. Waiting for the GPU after every frame
+  // costs more than drawing one.
+  const artReadable = Boolean(grid) && !(vignetteAfter && look.vignette?.strength !== 0) && !(grainAfter && look.grain?.amount > 0);
+  const artPass = artReadable ? post("grid-present.frag", {
+    tColour: tex(), ...grainUniforms(), uGrainAfter: { value: 0 }, uVignette: { value: vignetteUniform(null) }, uSize: { value: v2(iw, ih) }, uTileY: { value: 0 },
+  }, { PIXEL_GRID: 1, TILE: 1 }) : null;
+  const artTiles = Math.min(ART_TILES, Math.floor(gl.getParameter(gl.MAX_TEXTURE_SIZE) / ih));
+  const artTarget = artReadable
+    ? new THREE.WebGLRenderTarget(iw, ih * artTiles, { ...NEAREST, type: THREE.UnsignedByteType, format: THREE.RGBAFormat, depthBuffer: false, stencilBuffer: false })
+    : null;
 
   // ---- drawing
   /** Clears the four attachments and the depth of a scene target. */
@@ -378,6 +397,8 @@ export function buildPassGraph({ renderer, look, shaders, width, height, hasSoft
     parseInt(hex.slice(1, 3), 16) / 255, parseInt(hex.slice(3, 5), 16) / 255, parseInt(hex.slice(5, 7), 16) / 255];
 
   const finalGrain = resolvePass.uniforms.uGrain.value;
+  /** Whether the picture depends on the geometry alone: grain is the one thing that reads the frame index. */
+  const still = !(finalGrain > 0);
   const finalVignette = grid ? resolvePass.uniforms.uVignette.value.clone() : null;
   /** Shows `texture` on the canvas through the last pass; a debug view has neither grain nor vignette. */
   function show(texture, frameIndex, debug) {
@@ -391,11 +412,15 @@ export function buildPassGraph({ renderer, look, shaders, width, height, hasSoft
   /**
    * Draws one frame of the scene held by `handle` at time `t` to the canvas. `view` is "final" or one of
    * VIEWS: the scene colour, the light alone, the emit mask, depth, ids, or the frame just before the palette snap.
+   * With `reuse`, a frame whose draw inputs are those of the update before is not drawn (`unchanged` in the
+   * result): the caller already holds its pixels. Only for a picture that does not depend on the frame index (`still`).
+   * `tile` draws the final frame at the grid size into that tile, for readTiles; and on the canvas only with `canvas`.
    */
-  function render(handle, t, frameIndex, view = "final") {
+  function render(handle, t, frameIndex, view = "final", reuse = false, { tile = null, canvas = tile === null } = {}) {
     if (!VIEWS.includes(view)) throw new Error(`unknown view ${JSON.stringify(view)}; one of ${VIEWS.join(", ")}`);
     if (view === "light" && !lightPass) throw new Error('the "light" view needs a look with a light section that lights something');
     const fr = buffers.update(handle, t, width, height);
+    if (reuse && still && fr.unchanged && view === "final") return fr;
     const background = hexBackground(fr.tables.background);
     drawScene(F, 0, background);
     if (view === "colour" || view === "emit") {
@@ -526,7 +551,14 @@ export function buildPassGraph({ renderer, look, shaders, width, height, hasSoft
       colourTarget_ = out;
       colour = out.texture;
     }
-    show(colour, frameIndex, false);
+    if (tile !== null) {
+      artPass.uniforms.tColour.value = colour;
+      artPass.uniforms.uFrame.value = frameIndex >>> 0;
+      artPass.uniforms.uTileY.value = tile * ih;
+      artTarget.viewport.set(0, tile * ih, iw, ih);
+      fullscreen(artPass, artTarget);
+    }
+    if (canvas) show(colour, frameIndex, false);
     return fr;
   }
 
@@ -553,14 +585,19 @@ export function buildPassGraph({ renderer, look, shaders, width, height, hasSoft
 
   function dispose() {
     buffers.dispose();
-    for (const rt of [F, behindScene, mask, softA, softB, ...pool].filter(Boolean)) rt.dispose();
+    for (const rt of [F, behindScene, mask, softA, softB, artTarget, ...pool].filter(Boolean)) rt.dispose();
     if (bloom) for (const rt of [...bloom.down, ...bloom.up]) rt.dispose();
     if (paletteTextures) for (const t of Object.values(paletteTextures)) t.dispose();
     if (atlasTexture) atlasTexture.dispose();
   }
 
+  /** Reads the first `count` tiles into `out` (RGBA): one frame after the other, one pixel per art pixel, bottom row first. */
+  function readTiles(count, out) {
+    renderer.readRenderTargetPixels(artTarget, 0, 0, iw, ih * count, out);
+  }
+
   return {
-    render, readEntityIds, dispose, buffers,
+    render, readEntityIds, dispose, buffers, readTiles, artTiles, artReadable, still,
     idSize: [iw, ih],
     passes: { outline: needsOutline, soft: hasSoft, haze: Boolean(hazePass), bloom: Boolean(bloom), grade: gradeOn },
     // the passes of look-gl/0.3, apart from `passes` so that a look without them still shows every entry of it on

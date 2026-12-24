@@ -202,7 +202,7 @@ pub fn render_in_order<T, E, W, S>(
     rate: FrameRate,
     threads: usize,
     work: W,
-    mut sink: S,
+    sink: S,
 ) -> Result<(), E>
 where
     T: Send,
@@ -210,13 +210,69 @@ where
     S: FnMut(usize, T) -> Result<(), E>,
 {
     let frames = rate.frame_count(scene);
+    in_order(
+        scene,
+        options,
+        frames,
+        |renderer, i, frame| renderer.render(scene, rate.time_of(i), options, frame),
+        threads,
+        work,
+        sink,
+    )
+}
+
+/// [`Renderer::render_ids`] at the given times, in seconds, on several threads as [`render_in_order`] does it: `work` and
+/// `sink` get the index of the time.
+pub fn ids_in_order<T, E, W, S>(
+    scene: &Scene,
+    size: Option<(u32, u32)>,
+    times: &[f64],
+    threads: usize,
+    work: W,
+    sink: S,
+) -> Result<(), E>
+where
+    T: Send,
+    W: Fn(usize, &mut Frame) -> T + Sync,
+    S: FnMut(usize, T) -> Result<(), E>,
+{
+    let options = RenderOptions {
+        size,
+        ..RenderOptions::default()
+    };
+    in_order(
+        scene,
+        &options,
+        times.len(),
+        |renderer, i, frame| renderer.render_ids(scene, times[i], size, frame),
+        threads,
+        work,
+        sink,
+    )
+}
+
+/// Runs `draw` for every index below `frames`; `options` say how large a frame is.
+fn in_order<T, E, W, S>(
+    scene: &Scene,
+    options: &RenderOptions,
+    frames: usize,
+    draw: impl Fn(&mut Renderer, usize, &mut Frame) + Sync,
+    threads: usize,
+    work: W,
+    mut sink: S,
+) -> Result<(), E>
+where
+    T: Send,
+    W: Fn(usize, &mut Frame) -> T + Sync,
+    S: FnMut(usize, T) -> Result<(), E>,
+{
     let (width, height) = Renderer::output_size(scene, options);
     let (threads, window) = plan(threads, frames, frame_bytes(width, height));
     if threads == 1 {
         let mut renderer = Renderer::new();
         let mut frame = Frame::default();
         for index in 0..frames {
-            renderer.render(scene, rate.time_of(index), options, &mut frame);
+            draw(&mut renderer, index, &mut frame);
             sink(index, work(index, &mut frame))?;
         }
         return Ok(());
@@ -254,7 +310,7 @@ where
                         state.next += 1;
                         state.next - 1
                     };
-                    renderer.render(scene, rate.time_of(index), options, &mut frame);
+                    draw(&mut renderer, index, &mut frame);
                     let item = work(index, &mut frame);
                     lock(&shared).ready.insert(index, item);
                     wake.notify_all();

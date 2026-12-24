@@ -1,24 +1,28 @@
-//! The `flatshade` command: validate, still, render, check, hash.
+//! The `flatshade` command: validate, still, render, overlay, check, ids, hash.
 //!
 //! Exit codes: 0 success; 1 the scene is invalid or the check found an error; 2 usage or
 //! environment problem; 3 internal error.
 
 use flatshade::{
-    check, render_in_order, Antialiasing, CheckOptions, Diagnostic, FontSet, Frame, FrameRate,
-    RenderOptions, Renderer, Scene, BUNDLED_FONT_LICENCE, MAX_FRAME_SIDE,
+    check_on_threads, ids_in_order, render_in_order, Antialiasing, CheckOptions, Diagnostic, Fade,
+    FontSet, Frame, FrameRate, Overlay, RenderOptions, Renderer, Scene, BUNDLED_FONT_LICENCE,
+    MAX_FRAME_SIDE,
 };
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
-use std::io::{IsTerminal, Write};
+use std::io::{IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::mpsc::{channel, Receiver};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
 // The library writes values into messages with the same rules; see the file.
 #[path = "escape.rs"]
 mod escape;
+mod packed_frames;
 use escape::{on_one_line, quoted};
+use packed_frames::{Head, Packed};
 
 const HELP: &str = "\
 flatshade: declarative scenes to flat-shaded animation frames, on the CPU
@@ -29,7 +33,9 @@ Commands:
   validate   Load the scene strictly and report every problem found
   still      Write PNG stills at given times
   render     Write every frame, as PNG files or as raw RGBA on standard output
+  overlay    Draw the scene's text over picture frames rendered elsewhere
   check      Sweep the timeline for layout faults (experimental)
+  ids        Write the entity-id buffers at many times, for a program to read
   hash       Print one SHA-256 per frame
 
 Options for every command:
@@ -100,6 +106,29 @@ in order. No video is encoded here: pipe --raw into an encoder.
   --threads <n>          Worker threads (default: one per CPU)
 ";
 
+const HELP_OVERLAY: &str = "\
+flatshade overlay <scene.json> (--picture <WxH> | --packed <file>...) [options]
+
+Draws the labels and captions of the scene over picture frames that another
+program rendered, and writes the frames to standard output as raw YUV 4:2:0
+(yuv420p, BT.709, limited range), ready for an encoder. The scene's solid
+objects are not drawn. There must be one picture frame for each frame of the
+scene. The picture may be smaller than the scene by a whole factor, the same
+both ways: every picture pixel becomes a block.
+
+The bytes are those of ffmpeg blending the text over the picture in planar RGB
+and converting it with scale=out_color_matrix=bt709:out_range=tv.
+
+  --picture <WxH>        Read raw RGBA frames of this size from standard input
+  --packed <file>        Read the frames `flatshade-gl render --packed` writes.
+                         Repeatable: the files, or named pipes, follow each
+                         other in time and are read at the same time
+  --fade <in|out>:<start>:<seconds>[:<#rrggbb>]
+                         Fade the finished frames from a colour or to one, as
+                         ffmpeg's fade filter does (default black); repeatable
+  --fps <n|n/d>          Frame rate (default: the scene's own)
+";
+
 const HELP_HASH: &str = "\
 flatshade hash <scene.json> [options]
 
@@ -109,6 +138,24 @@ equal pixels.
 
   --fps <n|n/d>          Frame rate (default: the scene's own)
   --threads <n>          Worker threads (default: one per CPU)
+";
+
+const HELP_IDS: &str = "\
+flatshade ids <scene.json> --at <t[,t...]> [options]
+
+Writes which entity owns each pixel of the frame at each time, as `still --ids`
+does with --samples 1, to standard output in one go. First one line of JSON:
+width, height, rows (the first and the one after the last), times, and the
+entities, each with its id, kind and the value it has in the buffers (0 is the
+background). Then for each time one byte per entity, 1 when something of it was
+drawn, and the rows of the buffer as 16-bit little-endian values.
+
+  --at <t[,t...]>        Times in seconds (required)
+  --rows <a:b>           Only the pixel rows a up to, not including, b
+  --size <WxH>           Draw at this size instead of the scene's own
+  --scale <factor>       Draw at the scene's size times this factor
+  --threads <n>          Worker threads (default: one per CPU); the output does
+                         not depend on it
 ";
 
 const HELP_CHECK: &str = "\
@@ -126,6 +173,8 @@ however briefly it is shown. Exit code 1 when an error is found.
   --min-visible <0..1>   Share of an arrow that must be visible (default 0.5)
   --size <WxH>           Check at this size instead of the scene's own
   --scale <factor>       Check at the scene's size times this factor
+  --threads <n>          Worker threads (default: one per CPU); the report does
+                         not depend on it
 ";
 
 /// Why a command stopped early.
@@ -241,11 +290,11 @@ impl Args {
             };
             args.values.entry(key).or_default().push(value);
         }
-        // only --font may be repeated; said here, before anything else can go wrong
+        // only these may be repeated; said here, before anything else can go wrong
         if let Some((key, _)) = args
             .values
             .iter()
-            .find(|(key, values)| **key != "font" && values.len() > 1)
+            .find(|(key, values)| !["font", "packed", "fade"].contains(key) && values.len() > 1)
         {
             return Err(usage(format!("--{key} given more than once")));
         }
@@ -359,6 +408,14 @@ fn render_options(args: &Args, scene: &Scene) -> Result<RenderOptions, Failure> 
     })
 }
 
+/// A frame size such as `1920x1080`.
+fn frame_size(text: &str) -> Option<(u32, u32)> {
+    let (w, h) = text.split_once(['x', 'X'])?;
+    let size = (w.parse().ok()?, h.parse().ok()?);
+    let side = 1..=MAX_FRAME_SIDE;
+    (side.contains(&size.0) && side.contains(&size.1)).then_some(size)
+}
+
 fn size_option(args: &Args, scene: &Scene) -> Result<Option<(u32, u32)>, Failure> {
     let max = MAX_FRAME_SIDE;
     let size = args.one("size")?;
@@ -366,20 +423,12 @@ fn size_option(args: &Args, scene: &Scene) -> Result<Option<(u32, u32)>, Failure
     match (size, scale) {
         (None, None) => Ok(None),
         (Some(_), Some(_)) => Err(usage("give --size or --scale, not both")),
-        (Some(s), None) => {
-            let parsed = s
-                .split_once(['x', 'X'])
-                .and_then(|(w, h)| Some((w.parse::<u32>().ok()?, h.parse::<u32>().ok()?)));
-            match parsed {
-                Some((w, h)) if (1..=max).contains(&w) && (1..=max).contains(&h) => {
-                    Ok(Some((w, h)))
-                }
-                _ => Err(usage(format!(
-                    "--size {}: expected WIDTHxHEIGHT with both from 1 to {max}",
-                    quoted(s, None)
-                ))),
-            }
-        }
+        (Some(s), None) => frame_size(s).map(Some).ok_or_else(|| {
+            usage(format!(
+                "--size {}: expected WIDTHxHEIGHT with both from 1 to {max}",
+                quoted(s, None)
+            ))
+        }),
         (None, Some(k)) => {
             let side = |v: u32| (v as f64 * k).round();
             let (w, h) = (side(scene.width()), side(scene.height()));
@@ -586,20 +635,7 @@ fn cmd_still(raw: &[String]) -> Result<Done, Failure> {
         .ok_or_else(|| usage("still needs --out <path>"))?;
     let (_, scene) = load_scene(&args)?;
     let opts = render_options(&args, &scene)?;
-    let mut times: Vec<f64> = Vec::new();
-    for part in at.split(',') {
-        match part.trim().parse::<f64>() {
-            // adding 0.0 turns a negative zero into a plain one
-            Ok(t) if t >= 0.0 && t <= scene.duration() => times.push(t + 0.0),
-            _ => {
-                return Err(usage(format!(
-                    "--at {}: expected a time from 0 to {} seconds",
-                    quoted(part, None),
-                    scene.duration()
-                )))
-            }
-        }
-    }
+    let times = times_inside(at, &scene)?;
     let out_path = PathBuf::from(out);
     let single = out.to_ascii_lowercase().ends_with(".png");
     if single && times.len() != 1 {
@@ -789,6 +825,225 @@ fn cmd_render(raw: &[String]) -> Result<Done, Failure> {
     })
 }
 
+/// `--fade` values, such as `out:66.2:0.8:#222222`.
+fn fade_options(args: &Args) -> Result<Vec<Fade>, Failure> {
+    let parse = |v: &str| -> Option<Fade> {
+        let mut parts = v.split(':');
+        let out = match parts.next()? {
+            "in" => false,
+            "out" => true,
+            _ => return None,
+        };
+        let mut seconds = || {
+            let x = parts.next()?.parse::<f64>().ok()?;
+            (x.is_finite() && (0.0..=1e6).contains(&x)).then_some(x)
+        };
+        let (start, duration) = (seconds()?, seconds()?);
+        let color = match parts.next() {
+            None => [0; 3],
+            Some(hex) => {
+                let digits = hex
+                    .strip_prefix('#')
+                    .filter(|d| d.len() == 6 && d.is_ascii())?;
+                let byte = |i: usize| u8::from_str_radix(&digits[i..i + 2], 16).ok();
+                [byte(0)?, byte(2)?, byte(4)?]
+            }
+        };
+        (duration > 0.0 && parts.next().is_none()).then_some(Fade {
+            out,
+            start,
+            duration,
+            color,
+        })
+    };
+    let values = args.values.get("fade").into_iter().flatten();
+    values
+        .map(|v| {
+            parse(v).ok_or_else(|| {
+                usage(format!(
+                    "--fade {}: expected in or out, a start and a length in seconds, and perhaps a colour, such as out:66.2:0.8:#222222",
+                    quoted(v, None)
+                ))
+            })
+        })
+        .collect()
+}
+
+/// How many bytes of packed frames of one input may wait for their turn. A frame is mostly a few kilobytes, so this is
+/// a long way ahead; a picture that changes everywhere on every frame stops its writer here, not at the machine's memory.
+const PACKED_AHEAD: usize = 128 << 20;
+
+/// The frames of a packed input, read on a thread of its own, so that the programs that write the inputs all run at once.
+struct PackedInput {
+    frames: Receiver<Result<(Head, Option<Packed>), String>>,
+    waiting: Arc<(Mutex<usize>, Condvar)>,
+}
+
+impl PackedInput {
+    fn open(path: &str) -> PackedInput {
+        let (send, frames) = channel();
+        let waiting = Arc::new((Mutex::new(0), Condvar::new()));
+        let (path, ahead) = (path.to_string(), Arc::clone(&waiting));
+        // not joined: when the command fails, the thread may still wait for a pipe nobody writes to
+        std::thread::spawn(move || {
+            let read = || -> Result<(), String> {
+                let file =
+                    std::fs::File::open(&path).map_err(|e| format!("cannot open it ({e})"))?;
+                let mut file = std::io::BufReader::with_capacity(1 << 20, file);
+                let head = Head::read(&mut file)?;
+                let mut open = send.send(Ok((head, None))).is_ok();
+                for _ in 0..head.frames {
+                    if !open {
+                        return Ok(());
+                    }
+                    let frame = Packed::read(&mut file, head.pixels())?;
+                    let (bytes, freed) = &*ahead;
+                    let mut bytes = lock(bytes);
+                    while *bytes > 0 && *bytes + frame.bytes() > PACKED_AHEAD {
+                        bytes = freed.wait(bytes).unwrap_or_else(|e| e.into_inner());
+                    }
+                    *bytes += frame.bytes();
+                    drop(bytes);
+                    open = send.send(Ok((head, Some(frame)))).is_ok();
+                }
+                match file.read(&mut [0]) {
+                    Ok(0) => Ok(()),
+                    Ok(_) => Err("more frames follow the last one".to_string()),
+                    Err(e) => Err(format!("cannot read it ({e})")),
+                }
+            };
+            if let Err(message) = read() {
+                // nobody listens any more: the command has failed already
+                let _ = send.send(Err(message));
+            }
+        });
+        PackedInput { frames, waiting }
+    }
+}
+
+impl Iterator for PackedInput {
+    /// The head of the input first, without a frame, then the head with every frame.
+    type Item = Result<(Head, Option<Packed>), String>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let next = self.frames.recv().ok()?;
+        if let Ok((_, Some(frame))) = &next {
+            *lock(&self.waiting.0) -= frame.bytes();
+            self.waiting.1.notify_one();
+        }
+        Some(next)
+    }
+}
+
+fn cmd_overlay(raw: &[String]) -> Result<Done, Failure> {
+    let own: Spec = &[
+        ("picture", true),
+        ("packed", true),
+        ("fade", true),
+        ("fps", true),
+    ];
+    let args = Args::parse(raw, &[COMMON, own])?;
+    let packed = args.values.get("packed").cloned().unwrap_or_default();
+    let picture = args.one("picture")?.map(|v| (v, frame_size(v)));
+    if picture.is_some() != packed.is_empty() {
+        return Err(usage(
+            "overlay needs either --picture <WxH> or --packed <file>, not both",
+        ));
+    }
+    let fades = fade_options(&args)?;
+    let stdout = std::io::stdout();
+    if stdout.is_terminal() {
+        return Err(usage(
+            "overlay writes binary frames to standard output; pipe it into an encoder or a file",
+        ));
+    }
+    let (_, scene) = load_scene(&args)?;
+    let rate = fps_option(&args, &scene)?;
+    let n = rate.frame_count(&scene);
+    let mut stdout = stdout.lock();
+    let mut write = |frame: &[u8]| {
+        stdout
+            .write_all(frame)
+            .map_err(|e| output(format!("cannot write frames to standard output: {e}")))
+    };
+    let new = |size| Overlay::new(&scene, size, rate, &fades).map_err(input);
+    if let Some((text, size)) = picture {
+        let size = size.ok_or_else(|| {
+            usage(format!(
+                "--picture {}: expected WIDTHxHEIGHT with both from 1 to {MAX_FRAME_SIDE}",
+                quoted(text, None)
+            ))
+        })?;
+        let mut overlay = new(size)?;
+        let mut stdin = std::io::stdin().lock();
+        let mut frame = vec![0u8; overlay.picture_bytes()];
+        for index in 0..n {
+            stdin.read_exact(&mut frame).map_err(|e| {
+                input(format!(
+                    "standard input ends after {index} of {n} picture frames ({e})"
+                ))
+            })?;
+            write(overlay.frame(index, &frame))?;
+        }
+        if stdin.read(&mut [0]).is_ok_and(|more| more > 0) {
+            return Err(input(format!(
+                "standard input holds more than the scene's {n} picture frames"
+            )));
+        }
+    } else {
+        let inputs: Vec<_> = packed.iter().map(|path| PackedInput::open(path)).collect();
+        let mut work: Option<(Head, Overlay, Vec<u8>)> = None;
+        let mut index = 0;
+        for (path, frames) in packed.iter().zip(inputs) {
+            let bad = |what: String| input(format!("{}: {what}", quoted(path, None)));
+            for next in frames {
+                let (head, frame) = next.map_err(&bad)?;
+                let (first, overlay, picture) = match &mut work {
+                    Some(work) => work,
+                    None => {
+                        let overlay = new((head.width, head.height))?;
+                        let picture = vec![0; overlay.picture_bytes()];
+                        work.insert((head, overlay, picture))
+                    }
+                };
+                if (head.width, head.height) != (first.width, first.height) {
+                    return Err(bad(format!(
+                        "its frames are {}x{}, those before {}x{}",
+                        head.width, head.height, first.width, first.height
+                    )));
+                }
+                let Some(frame) = frame else { continue };
+                if index == n {
+                    return Err(bad(format!("more than the scene's {n} picture frames")));
+                }
+                frame.unpack(picture).map_err(&bad)?;
+                write(overlay.frame(index, picture))?;
+                index += 1;
+            }
+        }
+        if index < n {
+            return Err(input(format!(
+                "the packed files hold {index} of the scene's {n} picture frames"
+            )));
+        }
+    }
+    stdout
+        .flush()
+        .map_err(|e| output(format!("cannot write frames to standard output: {e}")))?;
+    let (w, h) = (scene.width(), scene.height());
+    Ok(Done {
+        text: format!(
+            "{n} frames of {w}x{h} yuv420p at {} fps written to standard output\n",
+            rate.fps()
+        ),
+        json: json!({
+            "overlay": { "frames": n, "width": w, "height": h, "fps": round6(rate.fps()) },
+            "output": "stdout",
+        }),
+        code: 0,
+    })
+}
+
 fn cmd_hash(raw: &[String]) -> Result<Done, Failure> {
     let own: Spec = &[("fps", true), ("threads", true)];
     let args = Args::parse(raw, &[COMMON, RENDERING, own])?;
@@ -830,6 +1085,99 @@ fn cmd_hash(raw: &[String]) -> Result<Done, Failure> {
     })
 }
 
+/// The value of `--at`: times in seconds inside the scene, in the order given.
+fn times_inside(at: &str, scene: &Scene) -> Result<Vec<f64>, Failure> {
+    at.split(',')
+        .map(|part| match part.trim().parse::<f64>() {
+            // adding 0.0 turns a negative zero into a plain one
+            Ok(t) if t >= 0.0 && t <= scene.duration() => Ok(t + 0.0),
+            _ => Err(usage(format!(
+                "--at {}: expected a time from 0 to {} seconds",
+                quoted(part, None),
+                scene.duration()
+            ))),
+        })
+        .collect()
+}
+
+fn cmd_ids(raw: &[String]) -> Result<Done, Failure> {
+    let own: Spec = &[
+        ("at", true),
+        ("rows", true),
+        ("size", true),
+        ("scale", true),
+        ("threads", true),
+    ];
+    let args = Args::parse(raw, &[COMMON, own])?;
+    let at = args
+        .one("at")?
+        .ok_or_else(|| usage("ids needs --at <t[,t...]>"))?;
+    let threads = threads_option(&args)?;
+    let stdout = std::io::stdout();
+    if stdout.is_terminal() {
+        return Err(usage(
+            "ids writes binary buffers to standard output; pipe it into a program or a file",
+        ));
+    }
+    let (_, scene) = load_scene(&args)?;
+    let times = times_inside(at, &scene)?;
+    let size = size_option(&args, &scene)?;
+    let (w, h) = size.unwrap_or((scene.width(), scene.height()));
+    let rows = match args.one("rows")? {
+        None => 0..h as usize,
+        Some(v) => v
+            .split_once(':')
+            .and_then(|(a, b)| Some(a.parse().ok()?..b.parse().ok()?))
+            .filter(|r: &std::ops::Range<usize>| r.start < r.end && r.end <= h as usize)
+            .ok_or_else(|| {
+                usage(format!(
+                    "--rows {}: expected a:b with rows from 0 to {h}",
+                    quoted(v, None)
+                ))
+            })?,
+    };
+    let mut stdout = stdout.lock();
+    let failed = |e: std::io::Error| output(format!("cannot write to standard output: {e}"));
+    ids_in_order(
+        &scene,
+        size,
+        &times,
+        threads,
+        |i, frame| {
+            // the table is the same for every frame: the first one brings it
+            let entities = (i == 0).then(|| {
+                let of = |(n, e): (usize, &flatshade::Entity)| json!({ "id": e.id, "kind": e.kind.name(), "value": n + 1 });
+                frame.entities.iter().enumerate().map(of).collect::<Vec<_>>()
+            });
+            let ids = &frame.ids[rows.start * w as usize..rows.end * w as usize];
+            let mut bytes: Vec<u8> = Vec::with_capacity(frame.entities.len() + ids.len() * 2);
+            bytes.extend(frame.entities.iter().map(|e| u8::from(e.drawn)));
+            bytes.extend(ids.iter().flat_map(|id| id.to_le_bytes()));
+            (entities, bytes)
+        },
+        |_, (entities, bytes)| {
+            if let Some(entities) = entities {
+                let head = json!({
+                    "width": w,
+                    "height": h,
+                    "rows": [rows.start, rows.end],
+                    "times": times,
+                    "entities": entities,
+                });
+                writeln!(stdout, "{head}").map_err(failed)?;
+            }
+            stdout.write_all(&bytes).map_err(failed)
+        },
+    )?;
+    stdout.flush().map_err(failed)?;
+    let n = times.len();
+    Ok(Done {
+        text: format!("{n} id buffers of {w}x{h} written to standard output\n"),
+        json: json!({ "ids": { "times": n, "width": w, "height": h }, "output": "stdout" }),
+        code: 0,
+    })
+}
+
 fn cmd_check(raw: &[String]) -> Result<Done, Failure> {
     let own: Spec = &[
         ("step", true),
@@ -838,6 +1186,7 @@ fn cmd_check(raw: &[String]) -> Result<Done, Failure> {
         ("min-visible", true),
         ("size", true),
         ("scale", true),
+        ("threads", true),
     ];
     let args = Args::parse(raw, &[COMMON, own])?;
     let defaults = CheckOptions::default();
@@ -859,7 +1208,7 @@ fn cmd_check(raw: &[String]) -> Result<Done, Failure> {
         size: size_option(&args, &scene)?,
         ..defaults
     };
-    let report = check(&scene, &opts);
+    let report = check_on_threads(&scene, &opts, threads_option(&args)?);
     let mut text = String::new();
     for finding in &report.findings {
         text += &format!("{finding}\n");
@@ -884,7 +1233,9 @@ fn cmd_check(raw: &[String]) -> Result<Done, Failure> {
     })
 }
 
-const COMMANDS: [&str; 5] = ["validate", "still", "render", "hash", "check"];
+const COMMANDS: [&str; 7] = [
+    "validate", "still", "render", "overlay", "hash", "check", "ids",
+];
 
 /// What the command line asks for, as far as that is needed to report any outcome.
 struct Call {
@@ -892,7 +1243,7 @@ struct Call {
     command: Option<&'static str>,
     /// `--json` was given: print one document instead of text.
     as_json: bool,
-    /// `render --raw` owns standard output: its report goes to standard error.
+    /// `render --raw`, `overlay` and `ids` own standard output: their report goes to standard error.
     to_stderr: bool,
 }
 
@@ -907,7 +1258,8 @@ impl Call {
         Call {
             command,
             as_json: options.iter().any(|a| a == "--json"),
-            to_stderr: command == Some("render") && options.iter().any(|a| a == "--raw"),
+            to_stderr: matches!(command, Some("overlay" | "ids"))
+                || command == Some("render") && options.iter().any(|a| a == "--raw"),
         }
     }
 
@@ -993,8 +1345,10 @@ fn run(raw: &[String], not_unicode: Option<&str>, call: &Call) -> u8 {
         "validate" => HELP_VALIDATE.to_string(),
         "still" => format!("{HELP_STILL}{RENDER_OPTIONS}"),
         "render" => format!("{HELP_RENDER}{RENDER_OPTIONS}"),
+        "overlay" => HELP_OVERLAY.to_string(),
         "hash" => format!("{HELP_HASH}{RENDER_OPTIONS}"),
         "check" => HELP_CHECK.to_string(),
+        "ids" => HELP_IDS.to_string(),
         _ => HELP.to_string(),
     };
     if wants_help || command == "help" {
@@ -1017,15 +1371,17 @@ fn run(raw: &[String], not_unicode: Option<&str>, call: &Call) -> u8 {
             "validate" => cmd_validate(rest),
             "still" => cmd_still(rest),
             "render" => cmd_render(rest),
+            "overlay" => cmd_overlay(rest),
             "hash" => cmd_hash(rest),
             "check" => cmd_check(rest),
+            "ids" => cmd_ids(rest),
             "" => Err(usage("no command given")),
             option if option.starts_with('-') => Err(usage(format!(
                 "no command given before {}: the command comes first, as in flatshade validate scene.json",
                 quoted(option, None)
             ))),
             other => Err(usage(format!(
-                "unknown command {}: expected validate, still, render, check or hash",
+                "unknown command {}: expected validate, still, render, overlay, check, ids or hash",
                 quoted(other, None)
             ))),
         }

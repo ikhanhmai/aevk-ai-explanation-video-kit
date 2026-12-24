@@ -49,6 +49,15 @@ function tooMany(what, count, capacity) {
   return new Error(`the frame has ${count} ${what}; the player holds at most ${capacity}`);
 }
 
+/** Whether two typed arrays hold the same bits (so NaN equals the same NaN, and 0 differs from -0). */
+function sameBits(a, b) {
+  if (!b || a.length !== b.length) return false;
+  const x = new Uint32Array(a.buffer, a.byteOffset, a.length);
+  const y = new Uint32Array(b.buffer, b.byteOffset, b.length);
+  for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return false;
+  return true;
+}
+
 /** Texels a row of the sprite table: (left, top, right, bottom) of the object on screen, then its atlas cell (x, y, w, h). */
 const SPRITE_TEXELS = 2;
 
@@ -87,6 +96,10 @@ export class SceneGeometryBuffers {
     this.paintTex = dataTexture(PAINT_TEXELS, PAINT_TEXELS, CAPACITY.paints);
     /** Face words of the last frame, for reading ids back. */
     this.lastFaceWords = new Uint32Array(0);
+    /** What the last update read from the geometry export, to tell what the next one has to refill. */
+    this.last = { handle: null, generation: -1, tables: null, vertices: null, triFaces: null, faceWords: null, anchors: null, maxOutlinePx: 0, maxSoftPx: 0 };
+    /** Counts the updates, so a caller can tell whether the buffers still hold the frame it drew. */
+    this.serial = 0;
     /** Facts of the last frame: tables, counts, the widest outline and softest object. */
     this.frame = null;
     /** Whole-pixel offsets per entity number (x, y), for a look with a snapping grid. */
@@ -150,12 +163,12 @@ export class SceneGeometryBuffers {
    * top-left corner of the object's own triangles. An entity without an anchor is not moved. A pure
    * function of the frame: nothing is kept from the frame before.
    */
-  computeSnap(handle, mode, n, triangles, vertices, triFaces, faceWords, entityCount) {
+  computeSnap(anchors, mode, n, triangles, vertices, triFaces, faceWords, entityCount) {
     const off = this.snapOffsets;
     off.fill(0, 0, (entityCount + 1) * 2);
     const anchor = new Float64Array((entityCount + 1) * 2).fill(NaN);
     if (mode === "group") {
-      const a = handle.anchors();
+      const a = anchors;
       for (let e = 0; e < entityCount; e++) {
         anchor[(e + 1) * 2] = a[e * 2];
         anchor[(e + 1) * 2 + 1] = a[e * 2 + 1];
@@ -181,9 +194,17 @@ export class SceneGeometryBuffers {
     }
   }
 
+  /** Forgets the update before, so that the next one refills everything from the geometry export alone. */
+  forget() {
+    Object.assign(this.last, { handle: null, generation: -1, tables: null, vertices: null, triFaces: null, faceWords: null, anchors: null });
+    this.frame = null;
+  }
+
   /**
    * Computes the geometry of the frame at `t` with the wasm handle and refills every buffer.
-   * Returns the facts the pass graph needs.
+   * Returns the facts the pass graph needs. `unchanged` says that every input of the draw is, bit for
+   * bit, that of the update before, so the buffers already hold this frame. The entity, paint and face
+   * tables are refilled only when their own inputs changed; what they hold is the same either way.
    */
   update(handle, t, width, height) {
     const triangles = handle.geometry(t, width, height);
@@ -191,7 +212,12 @@ export class SceneGeometryBuffers {
     const vertices = handle.vertices();
     const triFaces = handle.triangle_faces();
     const faceWords = handle.face_words();
-    const tables = JSON.parse(handle.tables_json());
+    const last = this.last;
+    this.serial += 1;
+    // Building and parsing the JSON of a scene of thousands of objects costs more than drawing it.
+    const generation = handle.tables_generation();
+    const sameTables = last.handle === handle && last.generation === generation;
+    const tables = sameTables ? last.tables : JSON.parse(handle.tables_json());
     this.lastFaceWords = faceWords;
     const faceCount = faceWords.length / 5;
     if (faceCount > CAPACITY.faces) throw tooMany("faces", faceCount, CAPACITY.faces);
@@ -199,7 +225,18 @@ export class SceneGeometryBuffers {
     if (tables.paints.length > CAPACITY.paints) throw tooMany("gradients", tables.paints.length, CAPACITY.paints);
     const grid = this.look.grid;
     const snap = Boolean(grid && grid.snap !== "off");
-    if (snap) this.computeSnap(handle, grid.snap, grid.scale, triangles, vertices, triFaces, faceWords, tables.entities.length);
+    const anchors = snap && grid.snap === "group" ? handle.anchors() : null;
+    const sameFaces = sameTables && sameBits(faceWords, last.faceWords);
+    const unchanged = sameFaces && this.frame !== null && sameBits(vertices, last.vertices) && sameBits(triFaces, last.triFaces)
+      && (anchors === null || sameBits(anchors, last.anchors)) && last.width === width && last.height === height;
+    // Kept until this update is complete: an update that throws leaves no frame to compare with.
+    last.handle = null;
+    if (unchanged) {
+      last.handle = handle;
+      this.frame = { ...this.frame, unchanged: true };
+      return this.frame;
+    }
+    if (snap) this.computeSnap(anchors, grid.snap, grid.scale, triangles, vertices, triFaces, faceWords, tables.entities.length);
     const off = this.snapOffsets;
 
     // Vertices: the export's six floats plus the face of the triangle, fully rewritten; on a
@@ -247,7 +284,7 @@ export class SceneGeometryBuffers {
     this.overlay.setDrawRange(overlayStart * 3, (triangles - overlayStart) * 3);
 
     const faces = this.faceTex.image.data;
-    for (let f = 0; f < faceCount; f++) {
+    for (let f = 0; f < faceCount && !sameFaces; f++) {
       const w = f * 5;
       const rgb = faceWords[w + 1];
       const o = f * FACE_TEXELS * 4;
@@ -260,7 +297,7 @@ export class SceneGeometryBuffers {
       faces[o + 6] = faceWords[w + 4];
       faces[o + 7] = 0;
     }
-    this.faceTex.needsUpdate = true;
+    if (!sameFaces) this.faceTex.needsUpdate = true;
 
     const sceneOutline = { colour: tables.outline.color, px: tables.outline.px };
     const lookOutline = this.look.outline;
@@ -269,10 +306,10 @@ export class SceneGeometryBuffers {
       px: lookOutline?.px ?? sceneOutline.px,
     };
     const scale = lookOutline?.scale ?? 1;
-    let maxOutlinePx = 0;
-    let maxSoftPx = 0;
+    let maxOutlinePx = sameTables ? last.maxOutlinePx : 0;
+    let maxSoftPx = sameTables ? last.maxSoftPx : 0;
     const entities = this.entityTex.image.data;
-    tables.entities.forEach((e, i) => {
+    if (!sameTables) tables.entities.forEach((e, i) => {
       const o = i * ENTITY_TEXELS * 4;
       const outlined = lookOutline !== null && e.outline && e.kind !== "captions" && e.kind !== "label";
       const style = e.outlineStyle ?? baseOutline;
@@ -289,10 +326,10 @@ export class SceneGeometryBuffers {
       if (outlined) maxOutlinePx = Math.max(maxOutlinePx, px);
       maxSoftPx = Math.max(maxSoftPx, e.soft);
     });
-    this.entityTex.needsUpdate = true;
+    if (!sameTables) this.entityTex.needsUpdate = true;
 
     const paints = this.paintTex.image.data;
-    tables.paints.forEach((p, i) => {
+    if (!sameTables) tables.paints.forEach((p, i) => {
       const o = i * PAINT_TEXELS * 4;
       if (p.stops.length > MAX_STOPS) throw new Error(`a gradient has ${p.stops.length} stops; at most ${MAX_STOPS}`);
       paints.fill(0, o, o + PAINT_TEXELS * 4);
@@ -307,12 +344,13 @@ export class SceneGeometryBuffers {
         paints.set([offset, ...hexToRgb(colour)], o + (2 + s) * 4);
       });
     });
-    this.paintTex.needsUpdate = true;
+    if (!sameTables) this.paintTex.needsUpdate = true;
 
     if (this.spriteLayout) this.fillSprites(tables, triangles, triFaces, faceWords, faceCount);
 
     const lights = this.look.light?.points ? this.pointLights(tables, triangles, triFaces, faceWords) : [];
-    this.frame = { tables, triangles, overlayStart, maxOutlinePx, maxSoftPx, lights, width: tables.width, height: tables.height };
+    this.frame = { tables, triangles, overlayStart, maxOutlinePx, maxSoftPx, lights, width: tables.width, height: tables.height, unchanged: false };
+    Object.assign(last, { handle, generation, tables, vertices, triFaces, faceWords, anchors, maxOutlinePx, maxSoftPx, width, height });
     return this.frame;
   }
 

@@ -464,3 +464,75 @@ fn outlines_have_the_width_the_scene_gives_up_to_the_limit_the_readme_states() {
     // and never thinner than one pair of samples: 2 pixels at 1 sample per pixel
     assert!((outline_width(0.5, 1, 1) - 2.0).abs() < 0.01);
 }
+
+#[test]
+fn a_shape_under_another_leaves_no_trace() {
+    // the renderer does not draw a shape where a later one hides it: the frame must not show that
+    let polygon = |id: &str, layer: u32, fill: &str, profile: String| {
+        format!(
+            r##"{{ "id": "{id}", "type": "polygon", "z": 0, "layer": {layer}, "outline": false, "fill": "{fill}", "profile": [{profile}] }}"##
+        )
+    };
+    let scene = |shapes: &[String]| {
+        parse(&format!(
+            r##"{{ "format": "flatshade/0.0", "meta": {{ "width": 150, "height": 110, "duration": 1.0, "fps": 30 }},
+                  "style": {{ "background": "#10142e", "outline": {{ "color": "#0b0d22", "px": 1.5 }} }},
+                  "camera": {{ "fov": 30, "position": [0, 0, 30], "target": [0, 0, 0], "near": 1, "far": 200 }},
+                  "objects": [{}] }}"##,
+            shapes.join(", ")
+        ))
+    };
+    let mut rng = Rng(0x000C_0FE4);
+    for round in 0..30 {
+        let hidden: Vec<String> = (0..12)
+            .map(|i| {
+                let mut at = || rng.unit() * 20.0 - 10.0;
+                let corners = format!(
+                    "[{}, {}], [{}, {}], [{}, {}]",
+                    at(),
+                    at(),
+                    at(),
+                    at(),
+                    at(),
+                    at()
+                );
+                polygon(&format!("s{i}"), 1, "#ffd166", corners)
+            })
+            .collect();
+        // over all of the frame, and over the part right of a slanting line
+        for (left, slant) in [(-40.0, 0.0), (-3.0, 2.0)] {
+            let cover = polygon(
+                "cover",
+                2,
+                "#2ec4b6",
+                format!("[{left}, -20], [40, -20], [40, 20], [{}, 20]", left + slant),
+            );
+            let on_top = polygon("top", 3, "#ffffff", "[1, 1], [6, 2], [2, 7]".to_string());
+            let few = scene(&[cover.clone(), on_top.clone()]);
+            let many = scene(&[&hidden[..], &[cover, on_top]].concat());
+            for samples in [1, 3] {
+                let options = RenderOptions {
+                    samples,
+                    ..RenderOptions::default()
+                };
+                let (few, many) = (
+                    render_frame(&few, 0.0, &options),
+                    render_frame(&many, 0.0, &options),
+                );
+                // the line is left of the middle of the frame, with its slant
+                let from = if left < -10.0 { 0 } else { 75 };
+                for (a, b) in few
+                    .rgba
+                    .chunks_exact(150 * 4)
+                    .zip(many.rgba.chunks_exact(150 * 4))
+                {
+                    assert!(
+                        a[from * 4..] == b[from * 4..],
+                        "round {round}, {samples} samples, cover from {left}"
+                    );
+                }
+                assert_eq!(few.pixels_of("top"), many.pixels_of("top"));
+            }
+        }
+    }
+}

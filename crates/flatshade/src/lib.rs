@@ -62,6 +62,8 @@ mod geom;
 mod geometry_export;
 mod json;
 mod load;
+#[cfg(feature = "text")]
+mod overlay;
 mod raster;
 mod render;
 mod scene;
@@ -69,7 +71,9 @@ mod sequence;
 #[cfg(feature = "text")]
 mod text;
 
-pub use check::{check, CheckOptions, CheckReport, EntitySummary, Finding, Rule, Severity};
+pub use check::{
+    check, check_on_threads, CheckOptions, CheckReport, EntitySummary, Finding, Rule, Severity,
+};
 pub use diag::Diagnostic;
 #[cfg(feature = "bundled-fonts")]
 pub use fonts::BUNDLED_FONT_LICENCE;
@@ -79,9 +83,11 @@ pub use geometry_export::{
     GeometryExporter, GeometryOptions, FACE_OVERLAY, FACE_WORDS, VERTEX_FLOATS,
 };
 pub use load::{FORMAT, FORMAT_0_1, MAX_FACES, MAX_FRAME_SIDE};
+#[cfg(feature = "text")]
+pub use overlay::{Fade, Overlay};
 pub use render::{render_frame, Antialiasing, Entity, EntityKind, Frame, RenderOptions, Renderer};
 pub use scene::Scene;
-pub use sequence::{render_in_order, render_threads, FrameRate};
+pub use sequence::{ids_in_order, render_in_order, render_threads, FrameRate};
 
 /// The text of the example scene shipped with the crate, `scenes/hydraulic-press.json`: a
 /// hydraulic press in six seconds at 1080x1920 and 30 frames per second, with a label and

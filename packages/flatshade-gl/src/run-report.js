@@ -30,7 +30,7 @@ const round = (v) => (v === null ? null : Math.round(v * 100) / 100);
  * Builds the report. `exit` is { code, reason }; fields that were never reached stay null so the
  * document has the same shape for every outcome.
  */
-export function buildReport({ exit, versions, gpu, sceneFrames, frames, wallMs, loopMs, batchMsPerFrame, reloads, sentinel, hashes, lookHash, grid, message, diagnostics }) {
+export function buildReport({ exit, versions, gpu, sceneFrames, frames, wallMs, loopMs, batchMsPerFrame, reloads, sentinel, hashes, lookHash, grid, capture, message, diagnostics }) {
   return {
     format: "flatshade-gl-render-report/1",
     exit: { code: exit.code, reason: exit.reason, message: message ?? null, diagnostics: diagnostics ?? null },
@@ -40,6 +40,9 @@ export function buildReport({ exit, versions, gpu, sceneFrames, frames, wallMs, 
     sceneFrames: sceneFrames ?? null,
     // the look's pixel grid: { scale, snap, width, height } (the internal size), or null
     grid: grid ?? null,
+    // how the frames left the browser ("art": packed at the grid size, "raw": the pixels of the full frame, "png"), how many
+    // were drawn (the rest equal the frame before), and the size written
+    capture: capture ?? null,
     frames: frames ?? 0,
     wallMs: Math.round(wallMs),
     msPerFrame: { mean: frames && loopMs ? round(loopMs / frames) : null, p50: round(percentile(batchMsPerFrame, 0.5)), p95: round(percentile(batchMsPerFrame, 0.95)), per: "batch of frames" },

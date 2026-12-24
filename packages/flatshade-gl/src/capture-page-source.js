@@ -1,24 +1,29 @@
 // The page side of frame capture, as source text the driver evaluates in the player page.
 //
-// A frame is drawn on the main thread, snapshotted with createImageBitmap, and handed to one of a
-// few workers that encode it as PNG and POST it to the page server. Nothing is POSTed from the main
+// A frame is drawn on the main thread, read back, and handed to one of a few workers that POST its
+// pixels to the page server: as they are, or (`png`) as a PNG of a snapshot of the canvas, which takes
+// the browser and the driver several times as long as drawing the frame. Nothing is POSTed from the main
 // thread (a blob POST there runs out of blob memory at 4K), and the main thread draws the next frame
-// while the workers encode. `capture` resolves when every listed frame has been accepted by the
-// server, and reports per frame whether a triangle of the geometry reaches the frame.
+// meanwhile. `capture` resolves when every listed frame has been accepted by the server, and reports
+// per frame whether a triangle of the geometry reaches the frame.
 export const CAPTURE_PAGE_SOURCE = `(() => {
   const workerSource = [
     'onmessage = async (e) => {',
-    '  const { bmp, frame, sink } = e.data;',
+    '  const { bmp, pixels, frame, sink } = e.data;',
     '  try {',
-    '    const oc = new OffscreenCanvas(bmp.width, bmp.height);',
-    '    oc.getContext("2d").drawImage(bmp, 0, 0);',
-    '    bmp.close();',
-    '    const blob = await oc.convertToBlob({ type: "image/png" });',
+    // The bytes, not a blob of them: blobs are only let go by garbage collection, and sixty frames filled their store.
+    '    let body = pixels;',
+    '    if (bmp) {',
+    '      const oc = new OffscreenCanvas(bmp.width, bmp.height);',
+    '      oc.getContext("2d").drawImage(bmp, 0, 0);',
+    '      bmp.close();',
+    '      body = await oc.convertToBlob({ type: "image/png" });',
+    '    }',
     // A network error (not an HTTP answer) is retried twice: Chrome may reuse a keep-alive socket the server is
     // just closing. The upload is idempotent, since the sink keeps the last body for each name.
     '    let r;',
     '    for (let attempt = 0; ; attempt++) {',
-    '      try { r = await fetch(sink + "?name=frame-" + frame, { method: "POST", body: blob }); break; }',
+    '      try { r = await fetch(sink + "?name=frame-" + frame, { method: "POST", body }); break; }',
     '      catch (netErr) { if (attempt >= 2) throw netErr; }',
     '    }',
     '    if (!r.ok) throw new Error("sink answered " + r.status);',
@@ -78,19 +83,21 @@ export const CAPTURE_PAGE_SOURCE = `(() => {
     return false;
   }
 
-  // Draws and encodes the listed { t, index } frames with up to \`depth\` encodes in flight.
-  async function capture(list, depth) {
+  // Draws the listed { t, index } frames and uploads them with up to \`depth\` uploads in flight.
+  async function capture(list, depth, png) {
     const inflight = new Set();
     const visible = [];
     for (const [k, { t, index }] of list.entries()) {
       if (lost) throw new Error('webgl context lost');
       window.glPlayer.seek(t, index);
       visible.push(triangleInView(t));
-      const bmp = await createImageBitmap(document.querySelector('canvas'));
+      const canvas = document.querySelector('canvas');
+      const frame = png ? { bmp: await createImageBitmap(canvas) }
+        : { pixels: window.glPlayer.readPixels(new Uint8Array(canvas.width * canvas.height * 4)).buffer };
       const slot = workers[k % workers.length];
       const p = new Promise((resolve, reject) => {
         slot.waiting.set(index, (error) => (error ? reject(new Error(error)) : resolve()));
-        slot.w.postMessage({ bmp, frame: index, sink }, [bmp]);
+        slot.w.postMessage({ ...frame, frame: index, sink }, Object.values(frame));
       }).finally(() => inflight.delete(p));
       inflight.add(p);
       if (inflight.size >= depth) await Promise.race(inflight);

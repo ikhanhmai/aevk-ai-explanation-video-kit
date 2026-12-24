@@ -7,11 +7,12 @@
 use crate::fonts::{FontError, FontFace};
 use crate::scene::Shadow;
 use rustybuzz::ttf_parser::{self, GlyphId, OutlineBuilder};
+use std::sync::Arc;
 use tiny_skia::{FillRule, LineCap, LineJoin, Mask, Path, PathBuilder, Stroke, Transform};
 
 /// Everything needed to draw one run of text. All lengths are in output pixels.
 pub(crate) struct TextStyle<'a> {
-    pub face: &'a FontFace,
+    pub face: &'a Arc<FontFace>,
     pub size: f64,
     pub letter_spacing: f64,
     pub fill: [u8; 3],
@@ -216,7 +217,7 @@ fn outline(text: &str, cx: f64, cy: f64, scale: f64, st: &TextStyle) -> Option<(
     ink.iter().all(|v| v.is_finite()).then_some((path, ink))
 }
 
-/// The ink box [`draw_text`] would report, without drawing.
+/// The ink box a [`TextRun`] would have, without rasterising it.
 pub(crate) fn ink_box(
     text: &str,
     cx: f64,
@@ -227,97 +228,232 @@ pub(crate) fn ink_box(
     outline(text, cx, cy, scale, st).map(|(_, ink)| ink)
 }
 
-/// Draws text centred on (cx, cy), scaled about that point. Writes `entity` into `ids` wherever
-/// glyph or outline coverage is at least half. Returns the ink box: glyphs and outline, without the
-/// shadow; it may extend outside the frame.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn draw_text(
-    rgba: &mut [u8],
-    ids: &mut [u16],
-    w: usize,
-    h: usize,
-    text: &str,
-    cx: f64,
-    cy: f64,
-    scale: f64,
-    st: &TextStyle,
-    entity: u16,
-) -> Option<[f64; 4]> {
-    let (path, ink) = outline(text, cx, cy, scale, st)?;
-    let sp = st.stroke_px * scale;
-    let (sh_rgb, sh_alpha, blur_r, sh_dy) = match st.shadow {
-        Some(s) => (
-            s.rgb,
-            s.alpha as u32,
-            ((s.blur * scale / 2.0) + 0.5).floor().clamp(0.0, 512.0) as usize,
-            (s.dy * scale + 0.5).floor().clamp(-4096.0, 4096.0) as i64,
-        ),
-        None => ([0, 0, 0], 0, 0, 0),
-    };
-    let pad = sp + (3 * blur_r) as f64 + sh_dy.unsigned_abs() as f64 + 2.0;
-    let rx0 = (ink[0] - pad).floor().max(0.0) as i64;
-    let ry0 = (ink[1] - pad).floor().max(0.0) as i64;
-    let rx1 = ((ink[2] + pad).ceil() as i64).min(w as i64);
-    let ry1 = ((ink[3] + pad).ceil() as i64).min(h as i64);
-    if rx1 <= rx0 || ry1 <= ry0 {
-        return Some(ink);
+/// One run of text at one place and scale, rasterised: coverage masks and what to paint through them. Painting it is
+/// cheap; making it is not.
+pub(crate) struct TextRun {
+    /// Glyphs and outline, without the shadow; it may extend outside the frame.
+    pub ink: [f64; 4],
+    /// The part of the frame the masks cover: x, y, width, height. Everything the run paints lies inside.
+    pub rect: [usize; 4],
+    /// Which run of its cache this is. No two runs a cache made have the same number.
+    pub serial: u64,
+    /// The blurred silhouette, its colour, its alpha and how far down it is moved.
+    shadow: Option<(Vec<u8>, [u8; 3], u32, i64)>,
+    /// Outline stroke and glyph interior.
+    silhouette: Vec<u8>,
+    glyphs: Vec<u8>,
+    stroke: [u8; 3],
+    fill: [u8; 3],
+}
+
+fn blend(dst: &mut [u8], src: [u8; 3], a: u32) {
+    for c in 0..3 {
+        dst[c] = ((dst[c] as u32 * (255 - a) + src[c] as u32 * a + 127) / 255) as u8;
     }
-    let (mw, mh) = ((rx1 - rx0) as usize, (ry1 - ry0) as usize);
-    let tf = Transform::from_translate(-(rx0 as f32), -(ry0 as f32));
-    // silhouette = outline stroke + glyph interior
-    let mut sil = Mask::new(mw as u32, mh as u32)?;
-    let stroke = Stroke {
-        width: (2.0 * sp) as f32,
-        line_join: LineJoin::Round,
-        line_cap: LineCap::Round,
-        ..Stroke::default()
-    };
-    if let Some(stroked) = path.stroke(&stroke, 1.0) {
-        sil.fill_path(&stroked, FillRule::Winding, true, tf);
-    }
-    sil.fill_path(&path, FillRule::Winding, true, tf);
-    let mut fill = Mask::new(mw as u32, mh as u32)?;
-    fill.fill_path(&path, FillRule::Winding, true, tf);
-    let blend = |dst: &mut [u8], src: [u8; 3], a: u32| {
-        for c in 0..3 {
-            dst[c] = ((dst[c] as u32 * (255 - a) + src[c] as u32 * a + 127) / 255) as u8;
+}
+
+impl TextRun {
+    /// Text centred on (cx, cy) and scaled about that point, for a frame of `w` x `h` pixels. `None` when there is
+    /// nothing to draw at all.
+    pub fn new(
+        (w, h): (usize, usize),
+        text: &str,
+        (cx, cy): (f64, f64),
+        scale: f64,
+        st: &TextStyle,
+    ) -> Option<TextRun> {
+        let (path, ink) = outline(text, cx, cy, scale, st)?;
+        let sp = st.stroke_px * scale;
+        let (sh_rgb, sh_alpha, blur_r, sh_dy) = match st.shadow {
+            Some(s) => (
+                s.rgb,
+                s.alpha as u32,
+                ((s.blur * scale / 2.0) + 0.5).floor().clamp(0.0, 512.0) as usize,
+                (s.dy * scale + 0.5).floor().clamp(-4096.0, 4096.0) as i64,
+            ),
+            None => ([0, 0, 0], 0, 0, 0),
+        };
+        let mut run = TextRun {
+            ink,
+            rect: [0; 4],
+            serial: 0,
+            shadow: None,
+            silhouette: Vec::new(),
+            glyphs: Vec::new(),
+            stroke: st.stroke,
+            fill: st.fill,
+        };
+        let pad = sp + (3 * blur_r) as f64 + sh_dy.unsigned_abs() as f64 + 2.0;
+        let rx0 = (ink[0] - pad).floor().max(0.0) as i64;
+        let ry0 = (ink[1] - pad).floor().max(0.0) as i64;
+        let rx1 = ((ink[2] + pad).ceil() as i64).min(w as i64);
+        let ry1 = ((ink[3] + pad).ceil() as i64).min(h as i64);
+        if rx1 <= rx0 || ry1 <= ry0 {
+            return Some(run);
         }
-    };
-    // shadow: the blurred silhouette, shifted down
-    if sh_alpha > 0 {
-        let mut sh = sil.data().to_vec();
-        box_blur(&mut sh, mw, mh, blur_r);
-        for y in 0..mh as i64 {
-            let sy = y - sh_dy;
-            if sy < 0 || sy >= mh as i64 {
-                continue;
+        let (mw, mh) = ((rx1 - rx0) as usize, (ry1 - ry0) as usize);
+        run.rect = [rx0 as usize, ry0 as usize, mw, mh];
+        let tf = Transform::from_translate(-(rx0 as f32), -(ry0 as f32));
+        // silhouette = outline stroke + glyph interior
+        let mut sil = Mask::new(mw as u32, mh as u32)?;
+        let stroke = Stroke {
+            width: (2.0 * sp) as f32,
+            line_join: LineJoin::Round,
+            line_cap: LineCap::Round,
+            ..Stroke::default()
+        };
+        if let Some(stroked) = path.stroke(&stroke, 1.0) {
+            sil.fill_path(&stroked, FillRule::Winding, true, tf);
+        }
+        sil.fill_path(&path, FillRule::Winding, true, tf);
+        let mut fill = Mask::new(mw as u32, mh as u32)?;
+        fill.fill_path(&path, FillRule::Winding, true, tf);
+        // shadow: the blurred silhouette, shifted down
+        if sh_alpha > 0 {
+            let mut sh = sil.data().to_vec();
+            box_blur(&mut sh, mw, mh, blur_r);
+            run.shadow = Some((sh, sh_rgb, sh_alpha, sh_dy));
+        }
+        run.silhouette = sil.take();
+        run.glyphs = fill.take();
+        Some(run)
+    }
+
+    /// Paints the run over a frame `w` pixels wide.
+    pub fn paint(&self, rgba: &mut [u8], w: usize) {
+        let [rx0, ry0, mw, mh] = self.rect;
+        if let Some((sh, rgb, alpha, dy)) = &self.shadow {
+            for y in 0..mh as i64 {
+                let sy = y - dy;
+                if sy < 0 || sy >= mh as i64 {
+                    continue;
+                }
+                for x in 0..mw {
+                    let a = (sh[sy as usize * mw + x] as u32 * alpha + 127) / 255;
+                    if a > 0 {
+                        let o = ((ry0 + y as usize) * w + rx0 + x) * 4;
+                        blend(&mut rgba[o..o + 3], *rgb, a);
+                    }
+                }
             }
+        }
+        for y in 0..mh {
             for x in 0..mw {
-                let a = (sh[sy as usize * mw + x] as u32 * sh_alpha + 127) / 255;
-                if a > 0 {
-                    let o = ((ry0 + y) as usize * w + rx0 as usize + x) * 4;
-                    blend(&mut rgba[o..o + 3], sh_rgb, a);
+                let a = self.silhouette[y * mw + x] as u32;
+                if a == 0 {
+                    continue;
+                }
+                let o = ((ry0 + y) * w + rx0 + x) * 4;
+                blend(&mut rgba[o..o + 3], self.stroke, a);
+                let fa = self.glyphs[y * mw + x] as u32;
+                if fa > 0 {
+                    blend(&mut rgba[o..o + 3], self.fill, fa);
                 }
             }
         }
     }
-    let (sd, fd) = (sil.data(), fill.data());
-    for y in 0..mh {
-        for x in 0..mw {
-            let a = sd[y * mw + x] as u32;
-            if a == 0 {
-                continue;
-            }
-            let pi = (ry0 as usize + y) * w + rx0 as usize + x;
-            blend(&mut rgba[pi * 4..pi * 4 + 3], st.stroke, a);
-            let fa = fd[y * mw + x] as u32;
-            if fa > 0 {
-                blend(&mut rgba[pi * 4..pi * 4 + 3], st.fill, fa);
-            }
-            if a >= 128 {
-                ids[pi] = entity;
+
+    /// Writes `entity` into a frame's ids wherever glyph or outline coverage is at least half.
+    pub fn claim(&self, ids: &mut [u16], w: usize, entity: u16) {
+        let [rx0, ry0, mw, mh] = self.rect;
+        for y in 0..mh {
+            let row = &mut ids[(ry0 + y) * w + rx0..(ry0 + y) * w + rx0 + mw];
+            for (id, &a) in row.iter_mut().zip(&self.silhouette[y * mw..(y + 1) * mw]) {
+                if a >= 128 {
+                    *id = entity;
+                }
             }
         }
     }
-    Some(ink)
+}
+
+/// Everything a [`TextRun`] is made from, apart from the font. Numbers are compared by their bits.
+#[derive(PartialEq)]
+struct RunKey {
+    text: String,
+    frame: (usize, usize),
+    numbers: [u64; 8],
+    colours: [[u8; 3]; 3],
+    shadow_alpha: Option<u8>,
+}
+
+/// The runs of the last frame, so that text that stays as it is is rasterised once.
+#[derive(Default)]
+pub(crate) struct TextCache {
+    runs: Vec<Cached>,
+    made: u64,
+}
+
+struct Cached {
+    key: RunKey,
+    face: Arc<FontFace>,
+    run: Option<TextRun>,
+    used: bool,
+}
+
+impl TextCache {
+    /// Starts a frame: runs the last frame did not ask for are dropped.
+    pub fn next_frame(&mut self) {
+        self.runs.retain(|r| r.used);
+        for r in &mut self.runs {
+            r.used = false;
+        }
+    }
+
+    /// The run for these arguments, as [`TextRun::new`] makes it.
+    pub fn run(
+        &mut self,
+        frame: (usize, usize),
+        text: &str,
+        at: (f64, f64),
+        scale: f64,
+        st: &TextStyle,
+    ) -> Option<&TextRun> {
+        let (blur, dy) = st.shadow.map_or((0.0, 0.0), |s| (s.blur, s.dy));
+        let numbers = [
+            at.0,
+            at.1,
+            scale,
+            st.size,
+            st.letter_spacing,
+            st.stroke_px,
+            blur,
+            dy,
+        ];
+        let key = RunKey {
+            text: text.to_string(),
+            frame,
+            numbers: numbers.map(f64::to_bits),
+            colours: [st.fill, st.stroke, st.shadow.map_or([0; 3], |s| s.rgb)],
+            shadow_alpha: st.shadow.map(|s| s.alpha),
+        };
+        let same = |r: &Cached| r.key == key && Arc::ptr_eq(&r.face, st.face);
+        let i = match self.runs.iter().position(same) {
+            Some(i) => i,
+            None => {
+                self.made += 1;
+                let run = TextRun::new(frame, text, at, scale, st);
+                self.runs.push(Cached {
+                    key,
+                    face: Arc::clone(st.face),
+                    run: run.map(|r| TextRun {
+                        serial: self.made,
+                        ..r
+                    }),
+                    used: true,
+                });
+                self.runs.len() - 1
+            }
+        };
+        self.runs[i].used = true;
+        self.runs[i].run.as_ref()
+    }
+
+    /// The run with this number, while the cache still has it.
+    pub fn get(&self, serial: u64) -> Option<&TextRun> {
+        self.runs
+            .iter()
+            .filter_map(|r| r.run.as_ref())
+            .find(|r| r.serial == serial)
+    }
 }

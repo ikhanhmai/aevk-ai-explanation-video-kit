@@ -9,6 +9,9 @@ uniform float uGrain;
 uniform int uGrainAfter;
 uniform vec3 uVignette;  // strength (0: off), radius, softness
 uniform vec2 uSize;      // output size
+#ifdef TILE
+uniform int uTileY;      // the first row of the frame's tile: captured frames lie one above the other in one target
+#endif
 
 layout(location = 0) out vec4 oColour;
 
@@ -20,6 +23,9 @@ uint pcg(uint v) {
 
 void main() {
   ivec2 p = ivec2(gl_FragCoord.xy);
+#ifdef TILE
+  p.y -= uTileY;
+#endif
   ivec2 q = p / PIXEL_GRID;
   vec3 c = texelFetch(tColour, q, 0).rgb;
   if (uVignette.x > 0.0) {

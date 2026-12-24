@@ -4,10 +4,14 @@
 //                                                         with more objects than the player holds is one of them)
 //   glPlayer.setView(name)                                the debug view later draws show ("final" is the picture)
 //   glPlayer.seek(t, frameIndex)                          draws the frame to the canvas; a pure function of its arguments
-//   glPlayer.readPixels()                                 RGBA bytes of the last frame, top row first
-//   await glPlayer.hashFrames([{ t, index }, ...])        SHA-256 of each frame's RGBA bytes, drawn in the given order
+//   glPlayer.readPixels(into)                             RGBA bytes of the last frame, top row first (into: an array of yours)
+//   await glPlayer.hashFrames([{ t, index }, ...], fresh) SHA-256 of each frame's RGBA bytes, drawn in the given order
+//                                                         (fresh: each from nothing kept of the frame before)
+//   await glPlayer.hashArt([{ t, index }, ...], { fresh, whole })  the same at the grid size (info.artCapture)
 //   glPlayer.idPass(t, frameIndex)                        entity number per pixel (base64 of Uint16, little endian),
 //                                                         info.idWidth x info.idHeight (the grid size with a grid)
+//   glPlayer.captureArt([{ t, index, audit }, ...])      draws the frames in order and returns them packed at the grid size
+//                                                         (info.artCapture says whether the look allows it)
 //   await glPlayer.postPng(name)                          the last frame as PNG, POSTed to the page server's sink
 //
 // There are no clocks, random numbers or animation frames in the draw path. `benchmark` reads a
@@ -17,11 +21,12 @@ import wasmInit, { load } from "/wasm/flatshade_wasm.js";
 import { validateLook, gridProblems, LookError, VIEWS } from "/src/look-schema-validate.js";
 import { sceneSizeProblems, sceneSizeMessage } from "/src/scene-size-guard.js";
 import { spriteBindingProblems } from "/src/sprite-binding.js";
+import { packFrame, maxPackedWords, frameChecksum } from "/src/art-frame-codec.js";
 import { loadShaders, buildPassGraph } from "./pass-graph-builder.js";
 
 THREE.ColorManagement.enabled = false;
 
-const state = { handle: null, renderer: null, graph: null, width: 0, height: 0, fps: 30, pixels: null, look: null, info: null, view: "final" };
+const state = { handle: null, renderer: null, graph: null, width: 0, height: 0, fps: 30, pixels: null, raw: null, look: null, info: null, view: "final", art: null };
 
 const toHex = (buf) => Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, "0")).join("");
 
@@ -119,6 +124,8 @@ async function init({ sceneText, lookJson, size, assets = null }) {
     ssaa: look.ssaa, passes: graph.passes, pixelPasses: graph.pixelPasses,
     // the pixel grid: output pixels per art pixel, and the size the passes and the id pass work at
     grid: look.grid ? { scale: look.grid.scale, snap: look.grid.snap, width: graph.idSize[0], height: graph.idSize[1] } : null,
+    // whether captureArt can hand frames over at the grid size (no grain or vignette per output pixel)
+    artCapture: graph.artReadable,
     idWidth: graph.idSize[0], idHeight: graph.idSize[1],
     objects: JSON.parse(handle.object_ids_json()),
   };
@@ -138,10 +145,10 @@ function seek(t, frameIndex) {
 }
 
 /** Reads the canvas into the reused buffer, flipping to top-row-first. */
-function readPixels() {
-  const { renderer, width, height, pixels } = state;
+function readPixels(pixels = state.pixels) {
+  const { renderer, width, height } = state;
   const gl = renderer.getContext();
-  const raw = new Uint8Array(width * height * 4);
+  const raw = (state.raw ??= new Uint8Array(width * height * 4));
   renderer.setRenderTarget(null);
   gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, raw);
   const stride = width * 4;
@@ -153,9 +160,10 @@ async function sha() {
   return toHex(await crypto.subtle.digest("SHA-256", readPixels()));
 }
 
-async function hashFrames(list) {
+async function hashFrames(list, fresh = false) {
   const out = [];
   for (const { t, index } of list) {
+    if (fresh) state.graph.buffers.forget();
     seek(t, index);
     out.push(await sha());
   }
@@ -192,6 +200,143 @@ async function postPng(name) {
   return blob.size;
 }
 
+/** Every this many reused frames, one is drawn after all and compared with the pixels it would have reused. */
+const AUDIT_REUSED_EVERY = 16;
+
+/** Whether any triangle of the last frame reaches the frame (its bounding box does). */
+function triangleInView() {
+  const v = state.graph.buffers.last.vertices;
+  const { width: w, height: h } = state;
+  for (let i = 0; i + 17 < v.length; i += 18) {
+    if (Math.max(v[i], v[i + 6], v[i + 12]) >= 0 && Math.min(v[i], v[i + 6], v[i + 12]) <= w
+      && Math.max(v[i + 1], v[i + 7], v[i + 13]) >= 0 && Math.min(v[i + 1], v[i + 7], v[i + 13]) <= h) return true;
+  }
+  return false;
+}
+
+/** The frame of a tile that was read into `raw`, written into `out` top row first. */
+function tileInto(raw, tile, [w, h], out) {
+  for (let y = 0, from = (tile + 1) * w * h; y < h; y++) out.set(raw.subarray((from -= w), from + w), y * w);
+}
+
+/**
+ * SHA-256 of each listed frame at the grid size: of the pixels captureArt hands over, but every frame is drawn, in the
+ * given order. With `fresh`, each from nothing kept of the frame before; with `whole`, each is also drawn on the
+ * canvas, which must show those pixels enlarged.
+ */
+async function hashArt(list, { fresh = false, whole = false } = {}) {
+  const { graph, handle } = state;
+  const pixels = graph.idSize[0] * graph.idSize[1];
+  const together = whole ? 1 : graph.artTiles;
+  const raw = new Uint32Array(pixels * together);
+  const frame = new Uint32Array(pixels);
+  const out = [];
+  for (let k = 0; k < list.length; k += together) {
+    const some = list.slice(k, k + together);
+    some.forEach(({ t, index }, tile) => {
+      if (fresh) graph.buffers.forget();
+      graph.render(handle, t, index, "final", false, { tile, canvas: whole });
+    });
+    const canvas = whole ? new Uint32Array(readPixels().buffer) : null;
+    graph.readTiles(some.length, new Uint8Array(raw.buffer));
+    for (const [tile, { index }] of some.entries()) {
+      tileInto(raw, tile, graph.idSize, frame);
+      if (canvas) checkEnlarged(canvas, frame, index);
+      out.push(toHex(await crypto.subtle.digest("SHA-256", frame)));
+    }
+  }
+  if (state.renderer.getContext().isContextLost()) throw new Error("webgl context lost");
+  return out;
+}
+
+/** Throws unless every pixel of the canvas (`full`, RGBA words) is that of its art pixel in `art`. */
+function checkEnlarged(full, art, index) {
+  const { width, height, graph, look } = state;
+  const n = look.grid.scale;
+  const w = graph.idSize[0];
+  for (let y = 0; y < height; y++) {
+    const row = Math.floor(y / n) * w;
+    for (let x = 0; x < width; x++) {
+      if (full[y * width + x] !== art[row + Math.floor(x / n)]) throw new Error(`frame ${index}: the frame read at the grid size is not the frame on the canvas`);
+    }
+  }
+}
+
+/**
+ * Draws the listed frames in order and returns them at the grid size, each packed as its change from the frame
+ * before (src/art-frame-codec.js); the first after a load, from an empty frame. A frame whose draw inputs are bit for
+ * bit those of the frame before is not drawn again. An `audit` frame, and one reused frame in AUDIT_REUSED_EVERY, is
+ * always drawn: its pixels must equal the ones that would have been reused, and an audit frame's must equal the canvas.
+ */
+function captureArt(list) {
+  const { graph, handle } = state;
+  const gl = state.renderer.getContext();
+  const [w, h] = graph.idSize;
+  const pixels = w * h;
+  if (!state.art) {
+    const raw = new Uint32Array(pixels * graph.artTiles);
+    state.art = { raw, bytes: new Uint8Array(raw.buffer), cur: new Uint32Array(pixels), prev: new Uint32Array(pixels), checksum: 0, serial: -1, visible: false, reused: 0 };
+  }
+  const art = state.art;
+  let words = new Uint32Array(Math.max(maxPackedWords(pixels), 1 << 18));
+  let at = 0;
+  const frames = [];
+
+  /** Reads the tiles of the frames drawn since the last time, and packs every frame since then in order. */
+  let waiting = [];
+  let tiles = 0;
+  const finish = () => {
+    if (tiles > 0) graph.readTiles(tiles, art.bytes);
+    // a lost context reads as zeros
+    if (gl.isContextLost()) throw new Error("webgl context lost");
+    for (const { index, tile, same, canvas, visible } of waiting) {
+      const drawn = tile !== null;
+      if (drawn) {
+        tileInto(art.raw, tile, graph.idSize, art.cur);
+        if (canvas) checkEnlarged(canvas, art.cur, index);
+        if (same && art.cur.some((v, i) => v !== art.prev[i])) throw new Error(`frame ${index}: its inputs are those of the frame before but its pixels are not`);
+      }
+      if (at + maxPackedWords(pixels) > words.length) {
+        const more = new Uint32Array(words.length * 2 + maxPackedWords(pixels));
+        more.set(words.subarray(0, at));
+        words = more;
+      }
+      const from = at;
+      if (drawn) {
+        at = packFrame(art.cur, art.prev, words, at);
+        [art.cur, art.prev] = [art.prev, art.cur];
+        art.checksum = frameChecksum(art.prev);
+      } else {
+        // the frame before, as packFrame would say it
+        words[at++] = pixels;
+        words[at++] = 0;
+      }
+      frames.push({ words: at - from, checksum: art.checksum, visible, drawn });
+    }
+    waiting = [];
+    tiles = 0;
+  };
+
+  for (const { t, index, audit } of list) {
+    // the buffers may have been filled for another frame since (an id pass): then nothing can be reused
+    const held = art.serial === graph.buffers.serial;
+    const mayReuse = held && graph.still;
+    const skip = mayReuse && !audit && (art.reused + 1) % AUDIT_REUSED_EVERY !== 0;
+    const { unchanged } = graph.render(handle, t, index, "final", skip, { tile: tiles, canvas: Boolean(audit) });
+    art.serial = graph.buffers.serial;
+    const same = mayReuse && unchanged;
+    if (same) art.reused += 1;
+    const drawn = !(same && skip);
+    if (drawn) art.visible = triangleInView();
+    const canvas = audit ? new Uint32Array(readPixels().slice().buffer) : null;
+    waiting.push({ index, tile: drawn ? tiles : null, same, canvas, visible: art.visible });
+    if (drawn) tiles += 1;
+    if (tiles === graph.artTiles) finish();
+  }
+  finish();
+  return { frames, data: new Uint8Array(words.buffer, 0, at * 4).toBase64() };
+}
+
 /** Mean milliseconds of a draw plus a GPU sync, over `count` frames starting at time `t`. */
 function benchmark(t, count) {
   const gl = state.renderer.getContext();
@@ -218,11 +363,16 @@ function dispose() {
     state.renderer.domElement.remove();
   }
   if (state.handle) state.handle.free();
-  Object.assign(state, { handle: null, renderer: null, graph: null, view: "final" });
+  Object.assign(state, { handle: null, renderer: null, graph: null, raw: null, view: "final", art: null });
 }
 
 /** The frame facts of the last drawn frame (entities, paints, background). */
-const tables = () => state.graph.buffers.frame.tables;
+function tables() {
+  const { tables: t } = state.graph.buffers.frame;
+  // kept from an earlier frame when nothing else in them changed, so the drawn flags are filled in here
+  const drawn = state.handle.drawn_flags();
+  return { ...t, entities: t.entities.map((e, i) => ({ ...e, drawn: drawn[i] === 1 })) };
+}
 
-window.glPlayer = { init, tables, setView, seek, readPixels, sha, hashFrames, idPass, postPng, benchmark, stats, dispose, info: () => state.info };
+window.glPlayer = { init, tables, setView, seek, readPixels, sha, hashFrames, hashArt, idPass, captureArt, postPng, benchmark, stats, dispose, info: () => state.info };
 window.glPlayerReady = true;

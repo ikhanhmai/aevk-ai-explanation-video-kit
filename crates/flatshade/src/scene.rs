@@ -559,6 +559,11 @@ impl Xf {
         }
     }
 
+    /// Whether every point ends up in one place: a group at scale 0, which is how scenes hide things.
+    pub fn is_point(&self) -> bool {
+        self.s == 0.0 && self.a == [0.0; 4]
+    }
+
     pub fn apply(&self, p: [f64; 3]) -> [f64; 3] {
         [
             self.a[0] * p[0] + self.a[1] * p[1] + self.t[0],
@@ -628,6 +633,8 @@ pub(crate) struct Captions {
 /// every frame is a pure function of the scene and a time.
 #[derive(Clone, Debug)]
 pub struct Scene {
+    /// Set when the scene is loaded; a clone, which is the same scene, keeps it.
+    pub(crate) serial: usize,
     pub(crate) meta: Meta,
     pub(crate) style: Style,
     pub(crate) camera: Camera,

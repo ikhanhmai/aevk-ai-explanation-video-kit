@@ -37,7 +37,8 @@ export class BrowserLaunchError extends Error {}
 /**
  * Launches a fresh browser and opens a page in it. `executablePath` names a Chrome other than the
  * pinned one; without it the browser's version must be the pinned build.
- * Returns { browser, page, pid, version, close }; `close` is idempotent and always removes the
+ * Returns { browser, page, newPage, pid, version, close }; `newPage` opens another page (its own renderer
+ * process and WebGL context, the same GPU process); `close` is idempotent and always removes the
  * process group and the profile directory.
  */
 export async function launchChrome({
@@ -56,7 +57,15 @@ export async function launchChrome({
       executablePath: exe,
       headless: true,
       userDataDir,
-      args: ["--no-first-run", "--no-default-browser-check", "--hide-scrollbars", "--mute-audio"],
+      // Nothing here asks what the page fetches, and each report of a request would bring a copy of the frame it uploads.
+      networkEnabled: false,
+      args: [
+        "--no-first-run", "--no-default-browser-check", "--hide-scrollbars", "--mute-audio",
+        // no spare renderer process kept ready for the next page: each holds memory, and a render opens few pages
+        "--disable-features=SpareRendererForSitePerProcess",
+        // the player's server is on this machine; asking macOS for its proxies takes a fifth of the time a start costs
+        "--no-proxy-server",
+      ],
       defaultViewport: { ...viewport, deviceScaleFactor: 1 },
       protocolTimeout,
       timeout: launchTimeoutMs,
@@ -75,11 +84,13 @@ export async function launchChrome({
   async function close() {
     if (closed) return;
     closed = true;
+    let limit;
     try {
-      await Promise.race([browser.close(), new Promise((r) => setTimeout(r, 5000))]);
+      await Promise.race([browser.close(), new Promise((r) => (limit = setTimeout(r, 5000)))]);
     } catch {
       // the group is stopped below either way
     }
+    clearTimeout(limit); // it would keep the process alive
     await stopBrowser(pid);
   }
   try {
@@ -87,9 +98,16 @@ export async function launchChrome({
     if (!executablePath && !process.env.FLATSHADE_GL_CHROME && version !== chromeBuildId()) {
       throw new BrowserLaunchError(`the browser is Chrome ${version} but this package is pinned to ${chromeBuildId()}; pass --chrome to use another`);
     }
-    const page = await browser.newPage();
-    page.on("pageerror", (e) => (onPageError ? onPageError(e) : console.error("[page error]", e.message)));
-    return { browser, page, pid, version, close };
+    const watched = (page, onError) => {
+      page.on("pageerror", (e) => (onError ? onError(e) : console.error("[page error]", e.message)));
+      return page;
+    };
+    const [blank] = await browser.pages(); // the tab the browser opens with
+    return {
+      browser, pid, version, close,
+      page: watched(blank ?? (await browser.newPage()), onPageError),
+      newPage: async (onError = onPageError) => watched(await browser.newPage(), onError),
+    };
   } catch (e) {
     await close();
     throw e;
