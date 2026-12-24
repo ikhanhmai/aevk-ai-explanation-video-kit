@@ -39,6 +39,8 @@ flatshade-gl still <scene.json> [--look look.json] --at t1,t2 --out dir|file.png
 flatshade-gl hash  <scene.json> [--look look.json] [--order forward|reverse|shuffle|neighbour] [--frames a-b] [--size WxH]
 flatshade-gl render <scene.json> [--look look.json] --raw [--frames a:b] [--chrome path] [--timeout-frame S]
                     [--reload-every N] [--expect-gpu REGEX] [--allow-software] [--json-report F] [--hashes F]
+                    [--art-size | --packed] [--png-capture]
+flatshade-gl render-parts <parts.json> [--look look.json] [--wait S] [the options of render for the browser and the page]
 flatshade-gl verify-order <scene.json> [--look look.json] [--sample N]
 flatshade-gl reap [--dry-run]
 ```
@@ -60,7 +62,7 @@ flatshade-gl reap [--dry-run]
 - Exit codes: 0 done, 1 the scene, the look or the GPU was refused or rendering failed (the scene's diagnostics, or
   the look's pointers, are printed), 2 bad usage.
 
-## The capture driver: `render`, `verify-order`, `reap`
+## The capture driver: `render`, `render-parts`, `verify-order`, `reap`
 
 `render` draws every frame of a scene in one pinned browser and writes raw RGBA to standard output: `frames *
 width * height * 4` bytes in frame order and nothing else, the contract of `flatshade render --raw`, so an encoder
@@ -93,7 +95,7 @@ flatshade-gl render scene.json --look look.json --raw 2>report.log | ffmpeg -f r
 - **Blank and lost frames.** The page asks flatshade's geometry whether any triangle reaches the frame; a frame with
   geometry in view that comes out as one colour exits 2, and so does an empty id pass on every 100th frame. A frame
   with nothing in view renders the background and is fine. A `webglcontextlost` event fails the next frame.
-- **Timeouts.** Launch 30 s, scene load 30 s, `--timeout-frame` (default 10 s) for each frame of a batch of four,
+- **Timeouts.** Launch 30 s, scene load 30 s, `--timeout-frame` (default 10 s) for each frame of a batch, four at most,
   and `frames * 0.5 s + 60 s` for the whole run. A timeout kills the browser and exits 2.
 - **Orphans.** The browser runs in its own process group with a profile directory
   `$TMPDIR/flatshade-gl-<driver pid>-<random>` and a `<dir>.pid` file. On exit, SIGINT, SIGTERM, SIGHUP, an uncaught
@@ -103,17 +105,41 @@ flatshade-gl render scene.json --look look.json --raw 2>report.log | ffmpeg -f r
   nothing else. `--dry-run` only lists them.
 - **Memory.** The page is reloaded every `--reload-every` frames (default 3000; the 9,000-frame soak grew memory 3
   to 7% without a reload) and the sentinel is drawn again. A frame does not depend on history, so this changes no byte.
-- **Capture path.** Frames are drawn on the main thread, snapshotted, and encoded as PNG by four workers that POST
-  them to the local page server; the driver decodes them to RGBA. The decoded bytes equal the player's own read-back
-  (the tests compare the hashes). Cost is in the report: `msPerFrame` is the mean over the frame loop and p50 and
-  p95 over batches of four frames, measured between finished batches, so it includes decoding and writing.
+- **Capture path, a look with a grid.** Every output pixel is a copy of its art pixel, so the page reads the frame at the
+  grid size and sends it as the change from the frame before, twenty frames a trip, each with a checksum the driver
+  verifies (`src/art-frame-codec.js`). A frame whose draw inputs (vertices, faces, tables, anchors) are bit for bit those
+  of the frame before is not drawn again. One such frame in sixteen is drawn after all and must equal the pixels it would
+  have reused, and once in a hundred frames the small frame is compared with the whole canvas; a difference stops the
+  render. `--art-size` writes the frames at the grid size, for an encoder that enlarges them itself (ffmpeg:
+  `scale=W:H:flags=neighbor`). `--packed` writes them as they left the page, each as its change from the one before, for
+  `flatshade overlay --packed`, which refuses a damaged one: `"FSGLPACK"`, the width, the height and the number of frames,
+  then for every frame its length in words, its checksum, 1 when it is a change from an empty frame, and its words. A look
+  with grain or a vignette `after_upscale` takes the path below.
+- **Capture path, any other look.** Frames are drawn on the main thread and read back, and four workers POST their pixels to the
+  local page server. `--png-capture` has them sent as PNGs instead, for a look with a grid too: three times as slow, and
+  the same bytes, which the tests compare. Cost is in the report: `msPerFrame` is the mean over the frame loop and p50 and
+  p95 over batches of frames (four, or twenty packed ones), measured between finished batches, so it includes decoding and writing.
 - **Report.** One line of JSON: `exit` (code, reason, message, diagnostics), `versions`, `gpu`, `sentinel`,
-  `sceneFrames`, `grid` (the look's pixel grid: `scale`, `snap`, and the internal `width` and `height`, or null), `frames`, `wallMs`, `msPerFrame`, `reloads`, and `frameSha256` (one SHA-256 of the RGBA bytes per
+  `sceneFrames`, `grid` (the look's pixel grid: `scale`, `snap`, and the internal `width` and `height`, or null), `capture` (how the frames left the browser, how many were drawn, the size written), `frames`, `wallMs`, `msPerFrame`, `reloads`, and `frameSha256` (one SHA-256 of the RGBA bytes per
   frame when `--hashes F` is given; the file `F` has `<frame> <sha256>` lines).
 
-`verify-order` draws `--sample N` frames (default 12, spread over the scene) forward, in reverse, shuffled with a
-fixed seed, and each straight after its neighbour, each order in a fresh browser, and prints a JSON document with
-the hashes compared. It exits 0 when they are identical and 2 when they are not.
+`render-parts <parts.json>` draws several frame ranges side by side, each in a page of its own of one browser, into files or
+named pipes, as `render --packed --frames a:b` writes them. The ranges belong to parts, which may be different scenes (a film
+chapter too large for one). When the picture is drawn it checks the draw order of every part with a `sample`, in two fresh
+browsers, and writes the document to `check`. With `--wait S` the browser starts at once and the parts file may come up to S
+seconds later. The look must have a grid. Exit codes are those of `render`, and 2 when a frame depends on the draw order.
+
+```json
+{ "parts": [{ "scene": "p1.json", "sample": 24, "check": "order.p1.json",
+              "ranges": [{ "frames": [0, 900], "out": "a.pipe", "report": "a.json" }, { "frames": [900, 1712], "out": "b.pipe" }] }] }
+```
+
+`verify-order` draws `--sample N` frames (default 12, spread over the scene) forward, each from nothing kept of the frame
+before, in a browser of its own; and in a second browser in reverse, shuffled with a fixed seed, and each straight after its
+neighbour. For a look taken at the grid size it hashes those small frames, proves once that each is the full frame on the
+canvas, and also takes every sampled frame after its neighbour the way `render` does, reuse included (`capture`).
+`render-parts` adds `render`, the frames it handed over. It prints a JSON document with the hashes compared, and exits 0 when
+they are identical and 2 when they are not.
 
 ## Setup
 
@@ -369,7 +395,10 @@ cargo when `target/release/flatshade` is missing; `FLATSHADE_BIN` overrides):
 - the command line: hash lines, stills, exit codes;
 - the capture driver: output size and bytes against the player's own hashes, `--frames`, reloads, the sentinel,
   a lost context, the GPU, timeout, invalid scene, closed output and SIGTERM failure modes with a check after every
-  test that no browser is left, `reap` with a stand-in process and after a SIGKILL, and `verify-order`.
+  test that no browser is left, `reap` with a stand-in process and after a SIGKILL, and `verify-order`;
+- frames on their way out (`test/art-*.test.mjs`, `test/render-parts.test.mjs`): packed, raw and PNG frames are the same bytes,
+  a wrong reuse, a damaged frame and a canvas that differs are caught, passes left out change no pixel, and the ranges of
+  `render-parts` are the frames of `render`.
 
 The GPU tests need a Mac with Metal. CI runs the no-GPU tests and the licence allow-list on Linux, and builds the wasm
 module and compares its geometry with the native build's digests (`crates/flatshade-wasm/tests/smoke.mjs`).

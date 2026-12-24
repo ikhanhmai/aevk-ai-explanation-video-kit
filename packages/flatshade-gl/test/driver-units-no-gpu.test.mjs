@@ -7,7 +7,7 @@ import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildReport, percentile } from "../src/run-report.js";
-import { sampleFrames, shuffled } from "../src/cli-verify-order.js";
+import { orderDocument, sampleFrames, shuffled } from "../src/cli-verify-order.js";
 import { reap } from "../src/cli-reap.js";
 import { startPageServer, MAX_SINK_BYTES } from "../src/page-server.js";
 import { ourProfileOf, reapStale } from "../src/process-group-cleanup.js";
@@ -46,6 +46,21 @@ test("percentiles, the frame sample and the fixed shuffle", () => {
   assert.deepEqual(shuffled(list), shuffled(list));
   assert.deepEqual([...shuffled(list)].sort((a, b) => a - b), list);
   assert.notDeepEqual(shuffled(list), list);
+});
+
+test("the order document names every frame that differs from forward, delivered frames included", () => {
+  const frames = [0, 5, 9];
+  const hashes = (...h) => new Map(frames.map((f, k) => [f, h[k]]));
+  const facts = { frames, total: 10, chrome: "1", renderer: "gpu", reused: 1 };
+  const same = orderDocument("s.json", { ...facts, orders: { forward: hashes("a", "b", "c"), reverse: hashes("a", "b", "c"), render: hashes("a", "b", "c") } });
+  assert.equal(same.identical, true);
+  assert.equal(same.orders.render, same.orders.forward);
+  const off = orderDocument("s.json", { ...facts, orders: { forward: hashes("a", "b", "c"), reverse: hashes("a", "x", "c"), render: hashes("a", "b", null) } });
+  assert.equal(off.identical, false);
+  assert.deepEqual(off.mismatches, [
+    { order: "reverse", frame: 5, forward: "b", other: "x" },
+    { order: "render", frame: 9, forward: "c", other: null },
+  ]);
 });
 
 test("the report has one shape for a failure before any frame and for a finished run", () => {
