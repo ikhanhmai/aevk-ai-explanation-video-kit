@@ -215,6 +215,9 @@ fn picture_args(
     threads: Threads,
 ) -> Vec<OsString> {
     let mut args = vec![os("-nostdin"), os("-noautorotate")];
+    // The scaler cuts a frame into as many slices as there are cores. On a large machine handing them out costs more
+    // than scaling them: four are as fast as twenty-eight, for two thirds of the work. The pixels are the same.
+    args.extend([os("-filter_threads"), os("4")]);
     args.extend(input_args(url, threads));
     args.extend([
         os("-map"),
