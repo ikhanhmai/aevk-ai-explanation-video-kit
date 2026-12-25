@@ -33,6 +33,9 @@ All notable changes to the crates in this workspace. The crates share one versio
   test that they validate and still build to the look's hash.
 - `flatshade`: the FS0101 error for an unsupported `format` has new `expected` and `hint` text (the code and pointer
   are unchanged).
+- `flatshade-gl`: look format `look-gl/0.4`, which adds `sprites`: a rectangle of the scene whose id ends in
+  `sprite-<name>-<cell>` shows that cell of a texture atlas, texel for texel. An atlas over the GPU's texture limit is refused
+  by name. Looks of earlier formats, and 0.4 looks without sprites, render to the same bytes as before.
 - `flatshade`: `overlay` draws a scene's labels and captions over picture frames that another program rendered and writes YUV
   4:2:0 frames for an encoder, the bytes ffmpeg gives for the same blend, fades and conversion (compared with 9.1 on Apple silicon); in
   the library, `Overlay` and `Fade`.
