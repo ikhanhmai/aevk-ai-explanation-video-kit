@@ -997,7 +997,7 @@ fn cmd_overlay(raw: &[String]) -> Result<Done, Failure> {
         for (path, frames) in packed.iter().zip(inputs) {
             let bad = |what: String| input(format!("{}: {what}", quoted(path, None)));
             for next in frames {
-                let (head, frame) = next.map_err(&bad)?;
+                let (head, frame) = next.map_err(bad)?;
                 let (first, overlay, picture) = match &mut work {
                     Some(work) => work,
                     None => {
@@ -1016,7 +1016,7 @@ fn cmd_overlay(raw: &[String]) -> Result<Done, Failure> {
                 if index == n {
                     return Err(bad(format!("more than the scene's {n} picture frames")));
                 }
-                frame.unpack(picture).map_err(&bad)?;
+                frame.unpack(picture).map_err(bad)?;
                 write(overlay.frame(index, picture))?;
                 index += 1;
             }
