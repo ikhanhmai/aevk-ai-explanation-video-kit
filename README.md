@@ -70,7 +70,8 @@ captions, same timing.
 - AI agents research the topic and write the script and the scenes. A speech model on the same machine reads the script.
 - The pixel style renders on the local GPU (Apple Metal through headless Chrome, WebGL2), with no network access.
   `flatshade overlay` draws the labels and captions over it.
-- Each frame is a pure function of its time: two renders, or one render in several frame orders, give the same bytes.
+- Each frame is a pure function of its time. On one machine, two renders, or one render in several frame orders, give the
+  same bytes ([how far that goes](#how-far-the-same-bytes-goes)).
 - A chapter that is too big for the GPU player is drawn in parts and joined into one segment, frame-exact.
 - Each chapter is a separate segment. The film is the segments joined with one audio mix, and the joined file is
   checked frame by frame against the segments.
@@ -78,6 +79,36 @@ captions, same timing.
 
 The scenes of these films and the film pipeline are not in this repository yet. This repository has the renderers and
 the checks they use.
+
+### How far "the same bytes" goes
+
+Rendering a film twice on one Mac gives the same file. The pixel version of the coho film was made on 6 December 2026.
+Rendered again on 25 December, with a newer renderer, it has the same SHA-256. Measured on the M3 Ultra with that film:
+
+| What changes | What happens to the bytes |
+|---|---|
+| Nothing, or the code of the renderer | The film file is the same. |
+| The Chrome build (146, 148, 151 and 158) | All 14,877 frames are the same. |
+| The browser engine: WebKit, Safari's engine, in place of Chrome | The film file is the same. So are three other films, 59,710 frames in all. |
+| The GPU: SwiftShader, a GPU in software | 822 of 864 sampled frames are the same. In the others, at most 1.1% of the pixels differ. Without a pixel grid, every sampled frame differs. |
+| The number of encoder threads (the example scene) | The frames are the same; x264 writes another file. |
+| Another Apple chip | Not tested. |
+
+The WebKit test used a small host program that is not in this repository. Chrome and WebKit both draw through ANGLE on
+the same GPU, so it says nothing about another GPU.
+
+So the promise stays narrow: one machine, and the pinned Chrome. `flatshade` on the CPU goes further: CI gets the same
+frame hashes for the example scene on Linux (x86-64 and ARM), macOS and Windows.
+
+Each release above has a `verify-order` report beside the video, with the Chrome, GPU, macOS and encoder versions and
+the SHA-256 of the film. To run the same check on the example scene:
+
+```sh
+node packages/flatshade-gl/src/cli-driver.js verify-order crates/flatshade/scenes/hydraulic-press.json \
+      --look packages/flatshade-gl/examples/neutral-pixel.look.json --sample 24
+```
+
+On the M3 Ultra, each order gives the digest `07a36065bf0ffb416b23dd51b5ee8c35a5170cb0b6d3b077db5f56968447734d`.
 
 ## Render a scene in either style
 
