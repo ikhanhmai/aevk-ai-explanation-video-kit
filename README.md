@@ -38,6 +38,19 @@ Added since the crates were published on 1 December 2026. To use these, build fr
 
 ## Showcase
 
+### Could AI be the next 2008?
+
+A film about financial crises. It takes the crash of 2008 apart, compares it with 1929, 1997 and 2000, and builds
+today's AI boom from the same parts: a promise, debt, prices and chains.
+
+- Watch it: [could-ai-be-the-next-2008.mp4](https://github.com/ikhanhmai/aevk-ai-explanation-video-kit/releases/tag/demo-next-2008)
+  (1920x1080, 30 fps, 11 min 5 s). The release lists the 67 pages that the script rests on.
+- 19,953 frames in 53 shots. Our film pipeline renders and checks all of it in about a minute on an M3 Ultra Mac.
+
+<p align="center">
+  <img src="docs/next-2008.png" width="800" alt="Four moments of the film. The towers of 1929, 1997, 2000 and 2008 stand side by side, and all but the tower of 2000 are chained to a house. After the fall, three towers leave a heap of borrowed money and a dark house; the one of 2000 does not. A fire engine sprays coins on a burning house. The tower of today stands beside the taller tower of 2008.">
+</p>
+
 ### How an economy works
 
 An introduction to macroeconomics in eight short chapters: GDP, growth, inflation, unemployment, booms and busts,
