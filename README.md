@@ -8,33 +8,52 @@
 
 Tools for making narrated "how it works" explainer videos that are rendered by code.
 
-**Status: pre-release (0.0.1). Formats and flags will change.** What is here today is the
-foundation: a renderer, a caption tool, a video lint, and a command that runs them together on a
-bundled six-second example. The parts that turn a question or a PDF into a script, a voice and a
-scene are not here yet. The four crates are on crates.io at 0.0.1; there are no prebuilt binaries yet.
-
 <p align="center">
-  <img src="docs/demo.gif" width="270" alt="A cutaway of a hydraulic press: a small piston is pushed down a long stroke and a wide piston rises a short way, with one- and two-word captions">
+  <a href="https://github.com/ikhanhmai/aevk-ai-explanation-video-kit/releases/tag/demo-macroeconomics"><img src="docs/macroeconomics.gif" width="800" alt="Three moments of a pixel-art film. Money and goods move round a loop between houses and a shop. In Berlin in 1923, a kilo of rye bread costs 163 marks in January and 233 billion marks in November. A dial turns up, and loans cost more."></a>
 </p>
 
-That is the film `aevk demo` renders, shown here as a GIF at a third of its size and half its
-frame rate. The film itself is 1080x1920 at 30 frames a second, with a silent audio track.
+Three moments of an 8-minute film that these tools drew. The whole film is in the [showcase](#showcase).
 
-## Where this is going
+**Status: pre-release (0.0.1). Formats and flags will change.** What is here today is the
+foundation: a renderer for the CPU, a second one for a Mac's GPU, a caption tool, a video lint, and a
+command that runs them together on a bundled six-second example. The parts that turn a question or a
+PDF into a script, a voice and a scene are not here yet. Four crates are on crates.io at 0.0.1, and
+this repository is ahead of them. There are no prebuilt binaries yet.
 
-The aim is one command line that a coding agent can drive: you give it a question, a PDF or a
-link; the agent writes the script and the scene as plain data files; the kit checks them, voices
-the script, renders the frames on the CPU and assembles the video. No GPU, no browser, and every
-check has an exit code.
+## What is new
 
-Only the rendering, caption, lint and assembly steps exist today.
+Added since the crates were published on 1 December 2026. To use these, build from a clone. The
+[changelog](CHANGELOG.md) has every change.
 
-## Demo: one film, two styles
+- **A GPU renderer.** [`flatshade-gl`](packages/flatshade-gl) draws the same scene files in headless Chrome on a
+  Mac. A look file adds light, glow, grain, a pixel grid with its own palette, and sprites.
+- **Text over any picture.** `flatshade overlay` draws a scene's labels and captions over frames that another
+  renderer made, and writes video frames for an encoder.
+- **Faster films.** The GPU renderer hands over frames at the size it draws them, does not draw a frame again when
+  nothing in it changed, and draws several parts of a chapter side by side (`render-parts`). In our film pipeline,
+  rendering and checking the coho film below took about 36 minutes on 6 December. It takes 47 seconds now, and the
+  file is the same, byte for byte.
+- **Scene format 0.1.** Gradients, soft edges, objects that emit light, and groups that move as one. A 0.0 scene
+  renders to the same bytes as before.
 
-A narrated 8-minute film about the coho salmon life cycle, drawn twice from the same script, voice and word
-timings: once in a flat vector style and once in a pixel-art style.
+## Showcase
 
-- Watch the pixel version: [coho-salmon-pixel.mp4](https://github.com/ikhanhmai/aevk-ai-explanation-video-kit/releases/tag/demo-coho-pixel)
+### How an economy works
+
+An introduction to macroeconomics in eight short chapters: GDP, growth, inflation, unemployment, booms and busts,
+interest rates, and taxes and spending. The picture at the top of this page is from this film.
+
+- Watch it: [how-an-economy-works.mp4](https://github.com/ikhanhmai/aevk-ai-explanation-video-kit/releases/tag/demo-macroeconomics)
+  (1920x1080, 30 fps, 8 min 3 s).
+- 14,493 frames in 39 shots. Our film pipeline renders and checks all of it in 34 seconds on an M3 Ultra Mac.
+
+### The life of the coho salmon, in two styles
+
+A narrated 8-minute film, drawn twice from the same script, voice and word timings: once in a flat vector style and
+once in a pixel-art style.
+
+- Watch the pixel version or the flat one:
+  [coho-salmon-pixel.mp4 and coho-salmon-flat.mp4](https://github.com/ikhanhmai/aevk-ai-explanation-video-kit/releases/tag/demo-coho-pixel)
   (1920x1080, 30 fps, 8 min 16 s).
 
 <p align="center">
@@ -44,50 +63,64 @@ timings: once in a flat vector style and once in a pixel-art style.
 Left: flat vector (`flatshade`, CPU). Right: pixel art (`flatshade-gl`, GPU, a pixel look). Same labels, same
 captions, same timing.
 
-How the film was made:
+### How the films are made
 
 - Every frame comes from code: a JSON scene with a timeline that is tied to the spoken words. No AI image or video
   model draws any frame.
+- AI agents research the topic and write the script and the scenes. A speech model on the same machine reads the script.
 - The pixel style renders on the local GPU (Apple Metal through headless Chrome, WebGL2), with no network access.
-- Each frame is a pure function of its time: two renders, or one render in four frame orders, give the same bytes.
+  `flatshade overlay` draws the labels and captions over it.
+- Each frame is a pure function of its time: two renders, or one render in several frame orders, give the same bytes.
 - A chapter that is too big for the GPU player is drawn in parts and joined into one segment, frame-exact.
-- Each chapter (24 to 66 s) is a separate segment; the film is the segments joined with one audio mix, and the
-  joined file is checked frame by frame against the segments.
+- Each chapter is a separate segment. The film is the segments joined with one audio mix, and the joined file is
+  checked frame by frame against the segments.
 - Checks with exit codes: caption zone, label timing against the words, lint of the finished file, golden frames.
 
-The script writing, the chapter scenes for this film and the film pipeline are not in this repository yet. This
-repository has the renderers and the checks they use.
+The scenes of these films and the film pipeline are not in this repository yet. This repository has the renderers and
+the checks they use.
 
-### Pick a style
+## Render a scene in either style
 
-The same scene file renders in either style. The style is a choice at render time:
+The same scene file renders in either style. These commands run from a clone, on the scene that `aevk demo` uses:
 
 ```sh
-# Flat vector style (CPU, the default)
-flatshade render scene.json --raw | ffmpeg -f rawvideo -pix_fmt rgba -s 1920x1080 -r 30 -i - flat.mp4
+SCENE=crates/flatshade/scenes/hydraulic-press.json
 
-# Pixel style (GPU): add a pixel look file
-node packages/flatshade-gl/src/cli-driver.js render scene.json \
-  --look packages/flatshade-gl/examples/neutral-pixel.look.json --raw \
-  | ffmpeg -f rawvideo -pix_fmt rgba -s 1920x1080 -r 30 -i - pixel.mp4
+# Flat vector style, on the CPU
+flatshade render $SCENE --raw \
+  | ffmpeg -f rawvideo -pix_fmt rgba -s 1080x1920 -r 30 -i - \
+      -vf scale=out_color_matrix=bt709:out_range=tv,format=yuv420p \
+      -colorspace bt709 -color_range tv flat.mp4
+
+# Pixel style, on the GPU: a look file for the picture, then the captions over it
+node packages/flatshade-gl/src/cli-driver.js render $SCENE \
+      --look packages/flatshade-gl/examples/neutral-pixel.look.json --raw --art-size \
+  | flatshade overlay $SCENE --picture 270x480 \
+  | ffmpeg -f rawvideo -pix_fmt yuv420p -color_range tv -colorspace bt709 \
+      -s 1080x1920 -r 30 -i - pixel.mp4
 ```
 
-The look file sets the pixel grid (for example 480x270 art pixels shown at 4x), the palette with its ramps and
-dither, the light (ambient bands, optional stepped light pools) and the outlines. Leave out `--look`, or use
-`flatshade`, to keep the flat style. See [`packages/flatshade-gl`](packages/flatshade-gl) for every look option,
-the setup of the bundled Chrome, and the determinism rules.
+Install `flatshade` from the clone for this (`cargo install --locked --path crates/flatshade`), because the version
+on crates.io has no `overlay` yet. The GPU renderer needs a Mac, Node 22 and a short setup, which
+[its README](packages/flatshade-gl#setup) describes.
+
+The look file sets the pixel grid (here 270x480 art pixels shown at 4x), the palette with its ramps and dither, the
+light (ambient bands, optional stepped light pools) and the outlines. The package's README has every look option and
+the determinism rules.
 
 ## What works today
 
-The repository is a Cargo workspace of four crates. Each has its own README with every command,
-real output, exit codes and a list of what it does not do yet.
+The repository is a Cargo workspace of five crates and one Node package. Each has its own README; those of the
+commands have every option, real output, exit codes and a list of what they do not do yet.
 
-| Crate | What it does today |
+| Part | What it does today |
 |---|---|
-| [`flatshade`](crates/flatshade) | Renders a JSON scene (prisms, cylinders, arrows, labels, captions, a timeline of tweens and camera moves) to PNG files or raw RGBA frames on the CPU. Loads scenes strictly and reports every problem at once. Prints frame hashes. Has an experimental layout check. |
+| [`flatshade`](crates/flatshade) | Renders a JSON scene (prisms, cylinders, arrows, groups, labels, captions, a timeline of tweens and camera moves) to PNG files or raw RGBA frames on the CPU. Draws labels and captions over pictures from another renderer. Loads scenes strictly and reports every problem at once. Prints frame hashes. Has an experimental layout check. |
 | [`wordstamp`](crates/wordstamp) | Defines a word-timeline file (when each word of a script is spoken), validates it strictly, resolves anchors into it, cuts it into one- or two-word caption chunks, and exports SRT, WebVTT and ASS. It does not listen to audio yet. |
 | [`vidlint`](crates/vidlint) | Checks a finished video file through the `ffprobe` and `ffmpeg` you have installed: container and stream facts, black, frozen and still picture, loudness, true peak, silence and clipping. Exit codes and JSON output for CI and agents. |
 | [`aevk`](crates/aevk) | `aevk doctor` checks that the machine can render. `aevk demo` runs the whole chain on bundled data: word timeline to captions, strict scene load, layout check, parallel render piped to ffmpeg, lint of the finished file. |
+| [`flatshade-gl`](packages/flatshade-gl) | Renders the same scenes on a Mac's GPU, in headless Chrome, with the look that a look file asks for. Checks that no frame depends on the order the frames are drawn in. A Node package; not on npm. |
+| [`flatshade-wasm`](crates/flatshade-wasm) | The scene loader and the geometry of `flatshade` for WebAssembly, which `flatshade-gl` uses. Not on crates.io. |
 
 ## Try it
 
@@ -106,8 +139,15 @@ aevk demo
 `aevk demo` writes `demo.mp4` into the current directory. Neither uses the network, a model or an
 account; the fonts, the scene and the word timeline are inside the binary.
 
+<p align="center">
+  <img src="docs/demo.gif" width="270" alt="A cutaway of a hydraulic press: a small piston is pushed down a long stroke and a wide piston rises a short way, with one- and two-word captions">
+</p>
+
+That is the film `aevk demo` renders, shown here as a GIF at a third of its size and half its
+frame rate. The film itself is 1080x1920 at 30 frames a second, with a silent audio track.
+
 The other three commands install the same way (`cargo install --locked flatshade wordstamp
-vidlint`), or build all four from a clone with `cargo build --release --locked`, which puts them in
+vidlint`), or build all four commands from a clone with `cargo build --release --locked`, which puts them in
 `target/release/`. For example, from a clone:
 
 ```sh
@@ -119,27 +159,39 @@ target/release/vidlint check demo.mp4 --profile shorts
 The last command reports two errors, because the demo's audio track is silent and the `shorts`
 profile expects sound; `aevk demo` switches those two rules off when it lints its own file.
 
+## Where this is going
+
+The aim is one command line that a coding agent can drive: you give it a question, a PDF or a
+link; the agent writes the script and the scene as plain data files; the kit checks them, voices
+the script, renders the frames and assembles the video, and every check has an exit code. The default
+renderer stays on the CPU, with no GPU and no browser; the GPU renderer is a choice.
+
+Only the rendering, caption, lint and assembly steps exist today.
+
 ## Not here yet
 
 - Reading a PDF or a link, collecting claims and checking them against quoted sources.
 - The instructions and file formats a coding agent needs to write a script and a scene.
 - Narration: speech synthesis, and aligning words to audio.
-- Scene features a real film needs: object hierarchy, named states, attaching one object to
-  another, fluids and particles.
-- A player for the browser.
+- The film pipeline: joining chapters, sound, and the checks of a whole film.
+- Scene features: named states, fluids and particles.
+- A player for web pages.
 - Prebuilt binaries. Today you install with Cargo.
 
 ## Where it has been run
 
-Developed and used on Linux x86-64 with Rust 1.97 and ffmpeg 6.1.1. Rust 1.87 is the oldest
-version the workspace is compiled with.
+Developed on Linux x86-64 with Rust 1.97 and ffmpeg 6.1.1, and since December 2026 also on a Mac
+Studio (M3 Ultra, macOS 26, Rust 1.100, ffmpeg 9.1), where the films above were made. Rust 1.87 is the
+oldest version the workspace is compiled with.
 
 [CI](https://github.com/ikhanhmai/aevk-ai-explanation-video-kit/actions/workflows/ci.yml) runs
 the tests on Linux (x86-64 and ARM), macOS and Windows, with the ffmpeg each of those systems
 installs, and compares the frame hashes of the example scene across them; so far they have been
-identical on all four. Nobody has used the tools on those systems by hand yet, so treat everything
-outside Linux x86-64 with ffmpeg 6.1 as lightly tested at best, and look at the CI results before
-relying on it.
+identical on all four. Nobody has used the tools on Windows or on Linux on ARM by hand yet, so treat
+those as lightly tested at best, and look at the CI results before relying on them.
+
+`flatshade-gl` has been used on the M3 Ultra only, and CI has no GPU for it. On one machine a frame is
+always the same bytes; between machines the bytes can differ.
 
 ## Development
 
@@ -151,6 +203,9 @@ cargo test --workspace
 
 Tests that need ffmpeg print a note and skip when it is missing. Set `VIDLINT_REQUIRE_FFMPEG=1`
 and `AEVK_REQUIRE_FFMPEG=1` to make a missing ffmpeg a failure instead, as CI does.
+
+The GPU renderer has its own tests: `npm ci && npm run test:no-gpu` in `packages/flatshade-gl` runs anywhere, and
+`npm test` needs a Mac and the setup in its README.
 
 Bug reports are welcome, with the command you ran and its output. The formats are still moving, so
 for anything larger than a fix please open an issue before writing code.
