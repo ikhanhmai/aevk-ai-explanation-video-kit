@@ -38,6 +38,21 @@ Added since the crates were published on 1 December 2026. To use these, build fr
 
 ## Showcase
 
+### What helps a child love learning? (in Vietnamese)
+
+"Làm gì để con yêu thích việc học?" follows an article by a mother who is also a preschool teacher. It goes through
+five things that the family did, and shows beside each one what studies found and where the findings stop.
+
+- Watch it: [lam-gi-de-con-yeu-thich-viec-hoc.mp4](https://github.com/ikhanhmai/aevk-ai-explanation-video-kit/releases/tag/demo-yeu-viec-hoc)
+  (1920x1080, 30 fps, 7 min 13 s). The release lists the 27 pages that the script rests on.
+- The release also has the film at 1080x1920, 1080x1350 and 1080x1080, and a cut of 2 min 36 s for YouTube Shorts. In
+  these, a window follows the action over the same art pixels, and the text is set again for each size.
+- 13,004 frames in 36 shots. Our film pipeline renders and checks all five files in about two minutes on an M3 Ultra Mac.
+
+<p align="center">
+  <img src="docs/yeu-viec-hoc-frame-sizes.png" width="800" alt="One moment of the film in four frame sizes: 16:9, 9:16, 4:5 and 1:1. A mother, a father and their child stand under a star lantern in a yard at night. The narrower frames show less of the yard, and the label above the lantern and the caption have moved.">
+</p>
+
 ### Could AI be the next 2008?
 
 A film about financial crises. It takes the crash of 2008 apart, compares it with 1929, 1997 and 2000, and builds
