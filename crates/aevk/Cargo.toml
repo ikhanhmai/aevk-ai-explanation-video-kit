@@ -21,11 +21,11 @@ path = "src/main.rs"
 
 [dependencies]
 # The renderer, without its own command: no PNG writer is needed here.
-flatshade = { path = "../flatshade", version = "0.0.1", default-features = false, features = ["text", "bundled-fonts"] }
+flatshade = { path = "../flatshade", version = "0.1.0", default-features = false, features = ["text", "bundled-fonts"] }
 # Word timelines and caption chunks, without its own command.
-wordstamp = { path = "../wordstamp", version = "0.0.1", default-features = false }
+wordstamp = { path = "../wordstamp", version = "0.1.0", default-features = false }
 # The lint, and the lookup of ffmpeg and ffprobe, without its own command.
-vidlint = { path = "../vidlint", version = "0.0.1", default-features = false }
+vidlint = { path = "../vidlint", version = "0.1.0", default-features = false }
 lexopt = "0.3.2"
 serde_json = "1.0.154"
 sha2 = "0.10"

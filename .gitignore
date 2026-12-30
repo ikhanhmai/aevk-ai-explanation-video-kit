@@ -11,3 +11,10 @@
 /crates/wordstamp/c.json
 /crates/wordstamp/with-captions.json
 .*.mp4.*.tmp
+
+# Keys and sign-ins never belong in this repository.
+.env
+.env.*
+client_secret*.json
+*token.json
+__pycache__/

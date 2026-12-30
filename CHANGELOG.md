@@ -2,7 +2,13 @@
 
 All notable changes to the crates in this workspace. The crates share one version number for now.
 
-## Unreleased
+## 0.1.0
+
+Formats and flags can still change.
+
+- A guide, [Make your first film](docs/guide.md), with an example scene and word timeline.
+- `tools/publish`: two optional Python scripts that upload a film to YouTube and post a picture to Instagram, with keys
+  that stay outside the repository.
 
 - `flatshade`: scene format `flatshade/0.1` (gradient fills, `emit`, `soft`, per-object outline, `group` rigid
   transforms), `flatshade still --ids`, and the frame geometry export. A 0.0 scene renders to the same bytes as before.

@@ -14,16 +14,18 @@ Tools for making narrated "how it works" explainer videos that are rendered by c
 
 Three moments of an 8-minute film that these tools drew. The whole film is in the [showcase](#showcase).
 
-**Status: pre-release (0.0.1). Formats and flags will change.** What is here today is the
+**New here? [Make your first film](docs/guide.md) goes from the install to a short film of your own.**
+
+**Status: pre-release (0.1.0). Formats and flags will change.** What is here today is the
 foundation: a renderer for the CPU, a second one for a Mac's GPU, a caption tool, a video lint, and a
 command that runs them together on a bundled six-second example. The parts that turn a question or a
-PDF into a script, a voice and a scene are not here yet. Four crates are on crates.io at 0.0.1, and
-this repository is ahead of them. There are no prebuilt binaries yet.
+PDF into a script, a voice and a scene are not here yet. Four crates are on crates.io. There are no
+prebuilt binaries yet.
 
-## What is new
+## What is new in 0.1.0
 
-Added since the crates were published on 1 December 2026. To use these, build from a clone. The
-[changelog](CHANGELOG.md) has every change.
+`cargo install --locked aevk flatshade wordstamp vidlint` installs it, or updates an earlier version. The GPU renderer
+runs from a clone. The [changelog](CHANGELOG.md) has every change.
 
 - **A GPU renderer.** [`flatshade-gl`](packages/flatshade-gl) draws the same scene files in headless Chrome on a
   Mac. A look file adds light, glow, grain, a pixel grid with its own palette, and sprites.
@@ -35,6 +37,8 @@ Added since the crates were published on 1 December 2026. To use these, build fr
   file is the same, byte for byte.
 - **Scene format 0.1.** Gradients, soft edges, objects that emit light, and groups that move as one. A 0.0 scene
   renders to the same bytes as before.
+- **A guide and publishing scripts.** [Make your first film](docs/guide.md), with an example to change, and
+  [two scripts](tools/publish) that upload to YouTube or post to Instagram with your own keys.
 
 ## Showcase
 
@@ -159,8 +163,7 @@ node packages/flatshade-gl/src/cli-driver.js render $SCENE \
       -s 1080x1920 -r 30 -i - pixel.mp4
 ```
 
-Install `flatshade` from the clone for this (`cargo install --locked --path crates/flatshade`), because the version
-on crates.io has no `overlay` yet. The GPU renderer needs a Mac, Node 22 and a short setup, which
+This needs `flatshade` 0.1.0 or newer. The GPU renderer needs a Mac, Node 22 and a short setup, which
 [its README](packages/flatshade-gl#setup) describes.
 
 The look file sets the pixel grid (here 270x480 art pixels shown at 4x), the palette with its ramps and dither, the

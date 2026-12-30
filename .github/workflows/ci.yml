@@ -247,3 +247,13 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npm run licences
       - run: npm run test:no-gpu
+
+  publish-tools:
+    name: Publishing scripts (offline)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover tools/publish

@@ -66,7 +66,7 @@ Checks a file against a profile. `vidlint <FILE>` is the same.
 
 ```text
 $ vidlint check faulty.mp4
-vidlint 0.0.1: faulty.mp4
+vidlint 0.1.0: faulty.mp4
 profile: shorts (built-in), overrides: none
 
 Facts
@@ -162,7 +162,7 @@ lines; `--mask-band` and `--json` work as for `check`. The exit code is 0, or
 
 ```text
 $ vidlint facts faulty.mp4
-vidlint 0.0.1: faulty.mp4
+vidlint 0.1.0: faulty.mp4
 
 Facts
   file        4687791 bytes
@@ -227,7 +227,7 @@ the line.
 
 ```text
 $ vidlint --version
-vidlint 0.0.1
+vidlint 0.1.0
 ```
 
 ## JSON output
@@ -256,7 +256,7 @@ $ vidlint check missing.mp4 --json
 vidlint: cannot read missing.mp4: no such file
 {
   "tool": "vidlint",
-  "version": "0.0.1",
+  "version": "0.1.0",
   "command": "check",
   "error": {
     "kind": "input",
