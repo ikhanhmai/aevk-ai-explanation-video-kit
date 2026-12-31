@@ -16,7 +16,7 @@ Three moments of an 8-minute film that these tools drew. The whole film is in th
 
 **New here? [Make your first film](docs/guide.md) goes from the install to a short film of your own.**
 
-**Status: pre-release (0.1.0). Formats and flags will change.** What is here today is the
+**Status: pre-release (0.1.1). Formats and flags will change.** What is here today is the
 foundation: a renderer for the CPU, a second one for a Mac's GPU, a caption tool, a video lint, and a
 command that runs them together on a bundled six-second example. The parts that turn a question or a
 PDF into a script, a voice and a scene are not here yet. Four crates are on crates.io. There are no
