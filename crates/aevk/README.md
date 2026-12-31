@@ -68,7 +68,7 @@ cargo build --release -p aevk
 
 ```text
 $ aevk doctor
-aevk doctor 0.1.0
+aevk doctor 0.1.1
 
   CHECK             RESULT   DETAIL
   ffmpeg            ok       6.1.1-3ubuntu5 at /usr/bin/ffmpeg (from PATH)
@@ -96,7 +96,7 @@ A failed check comes with a line that says what to do. On a machine without ffmp
 
 ```text
 $ aevk doctor
-aevk doctor 0.1.0
+aevk doctor 0.1.1
 
   CHECK             RESULT   DETAIL
   ffmpeg            FAIL     ffmpeg is not on PATH

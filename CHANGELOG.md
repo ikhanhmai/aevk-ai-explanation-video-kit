@@ -2,6 +2,11 @@
 
 All notable changes to the crates in this workspace. The crates share one version number for now.
 
+## 0.1.1
+
+- `serde_json` 1.0.158, and at least 1.0.157 for anyone who builds on these crates. It fixes RUSTSEC-2026-0649,
+  RUSTSEC-2026-0650 and RUSTSEC-2026-0659. No format, flag or output changes.
+
 ## 0.1.0
 
 Formats and flags can still change.
